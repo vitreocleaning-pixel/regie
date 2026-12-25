@@ -1,0 +1,333 @@
+import { notFound } from "next/navigation";
+import {
+  chooseFacebookPageAction,
+  createContentAction,
+  disconnectNetworkAction,
+  requestConnectionAction,
+  runAgentAction,
+  schedulePublicationAction,
+  submitPublicationAction,
+  toggleClientAutomationAction,
+  updateClientAction,
+  uploadMediaAction,
+} from "@/app/actions";
+import { Panel, Shell } from "@/components/shell";
+import { canAccessClient, requireUser } from "@/lib/auth";
+import { getDb } from "@/lib/db";
+import { labelStatus } from "@/lib/labels";
+import { NETWORK_LABELS } from "@/lib/networks";
+import { NETWORKS, type Network } from "@/lib/types";
+
+export default async function ClientPage({ params }: { params: Promise<{ id: string }> }) {
+  const user = await requireUser();
+  const { id } = await params;
+  if (!canAccessClient(user, id)) notFound();
+  const db = getDb();
+  const client = db
+    .prepare("SELECT id, name, activity, audience, notes, automation_suspended FROM clients WHERE id = ?")
+    .get(id) as
+    | {
+        id: string;
+        name: string;
+        activity: string;
+        audience: string;
+        notes: string;
+        automation_suspended: number;
+      }
+    | undefined;
+  if (!client) notFound();
+
+  const accounts = db
+    .prepare("SELECT network, status, display_name, last_error, pending_json FROM social_accounts WHERE client_id = ? ORDER BY network")
+    .all(id) as { network: Network; status: string; display_name: string; last_error: string; pending_json: string }[];
+  const strategy = db
+    .prepare("SELECT body, source, created_at FROM strategies WHERE client_id = ? ORDER BY created_at DESC LIMIT 1")
+    .get(id) as { body: string; source: string; created_at: string } | undefined;
+  const contents = db
+    .prepare("SELECT id, network, title, body, status, media_url, created_at FROM contents WHERE client_id = ? ORDER BY created_at DESC")
+    .all(id) as { id: string; network: string; title: string; body: string; status: string; media_url: string; created_at: string }[];
+  const media = db
+    .prepare("SELECT id, original_name, mime, size FROM media_files WHERE client_id = ? ORDER BY created_at DESC")
+    .all(id) as { id: string; original_name: string; mime: string; size: number }[];
+  const publications = db
+    .prepare(
+      `SELECT publications.id, publications.network, publications.status, publications.scheduled_at, publications.last_error, publications.external_post_id, contents.title
+       FROM publications JOIN contents ON contents.id = publications.content_id
+       WHERE publications.client_id = ? ORDER BY publications.scheduled_at`,
+    )
+    .all(id) as {
+    id: string;
+    network: string;
+    status: string;
+    scheduled_at: string | null;
+    last_error: string;
+    external_post_id: string;
+    title: string;
+  }[];
+  const stats = db
+    .prepare("SELECT body, source, created_at FROM stats_reports WHERE client_id = ? ORDER BY created_at DESC LIMIT 1")
+    .get(id) as { body: string; source: string; created_at: string } | undefined;
+  const history = db
+    .prepare("SELECT action, detail, created_at FROM audit_log WHERE client_id = ? ORDER BY created_at DESC LIMIT 16")
+    .all(id) as { action: string; detail: string; created_at: string }[];
+
+  const facebookPending = accounts.find((account) => account.network === "facebook" && account.status === "choix_page");
+  const pendingPages = facebookPending?.pending_json
+    ? (JSON.parse(facebookPending.pending_json) as { id: string; name: string }[])
+    : [];
+
+  return (
+    <Shell user={user}>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-semibold">{client.name}</h1>
+          <p className="mt-2 text-sm text-[var(--muted)]">{client.activity}</p>
+        </div>
+        {user.role !== "client" ? (
+          <form action={toggleClientAutomationAction}>
+            <input type="hidden" name="clientId" value={client.id} />
+            <button className="rounded-full border border-[var(--line)] px-4 py-2 text-sm" type="submit">
+              {client.automation_suspended === 1 ? "Reprendre les automatisations" : "Suspendre les automatisations"}
+            </button>
+          </form>
+        ) : null}
+      </div>
+
+      <div className="grid gap-4">
+        <Panel title="Fiche">
+          {user.role !== "client" ? (
+            <form action={updateClientAction} className="grid gap-3 md:grid-cols-2">
+              <input type="hidden" name="clientId" value={client.id} />
+              <input className="rounded-xl border border-[var(--line)] px-3 py-2" name="name" defaultValue={client.name} required />
+              <input className="rounded-xl border border-[var(--line)] px-3 py-2" name="activity" defaultValue={client.activity} required />
+              <input className="rounded-xl border border-[var(--line)] px-3 py-2 md:col-span-2" name="audience" defaultValue={client.audience} placeholder="Cible" />
+              <textarea className="rounded-xl border border-[var(--line)] px-3 py-2 md:col-span-2" name="notes" defaultValue={client.notes} rows={3} />
+              <button className="w-fit rounded-full border border-[var(--line)] px-4 py-2 text-sm" type="submit">
+                Enregistrer la fiche
+              </button>
+            </form>
+          ) : (
+            <>
+              <p className="text-sm">Cible : {client.audience || "non renseignée"}</p>
+              <p className="mt-2 whitespace-pre-wrap text-sm text-[var(--muted)]">{client.notes || "Aucune note."}</p>
+            </>
+          )}
+        </Panel>
+
+        <Panel title="Réseaux">
+          <ul className="space-y-3">
+            {accounts.map((account) => (
+              <li key={account.network} className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
+                <div>
+                  <p className="font-medium">{NETWORK_LABELS[account.network]}</p>
+                  <p className="text-sm text-[var(--muted)]">
+                    {labelStatus(account.status)}
+                    {account.display_name ? ` · ${account.display_name}` : ""}
+                  </p>
+                  {account.last_error ? <p className="text-sm text-[var(--danger)]">{account.last_error}</p> : null}
+                </div>
+                {user.role !== "client" ? (
+                  <div className="flex gap-2">
+                    <form action={requestConnectionAction}>
+                      <input type="hidden" name="clientId" value={client.id} />
+                      <input type="hidden" name="network" value={account.network} />
+                      <button className="rounded-full border border-[var(--line)] px-3 py-1 text-sm" type="submit">
+                        Connecter
+                      </button>
+                    </form>
+                    {account.status === "connecte" ? (
+                      <form action={disconnectNetworkAction}>
+                        <input type="hidden" name="clientId" value={client.id} />
+                        <input type="hidden" name="network" value={account.network} />
+                        <button className="rounded-full border border-[var(--line)] px-3 py-1 text-sm" type="submit">
+                          Déconnecter
+                        </button>
+                      </form>
+                    ) : null}
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          {pendingPages.length > 1 ? (
+            <form action={chooseFacebookPageAction} className="mt-4 flex flex-wrap gap-2">
+              <input type="hidden" name="clientId" value={client.id} />
+              <select className="rounded-xl border border-[var(--line)] px-3 py-2" name="pageId">
+                {pendingPages.map((page) => (
+                  <option key={page.id} value={page.id}>
+                    {page.name}
+                  </option>
+                ))}
+              </select>
+              <button className="rounded-full bg-[var(--accent)] px-3 py-1 text-sm text-white" type="submit">
+                Confirmer la Page
+              </button>
+            </form>
+          ) : null}
+        </Panel>
+
+        {user.role !== "client" ? (
+          <Panel title="Agents">
+            <div className="flex flex-wrap gap-2">
+              <form action={runAgentAction}>
+                <input type="hidden" name="clientId" value={client.id} />
+                <input type="hidden" name="agent" value="preparation" />
+                <button className="rounded-full bg-[var(--accent)] px-3 py-1 text-sm text-white" type="submit">
+                  Préparer le client
+                </button>
+              </form>
+              {["strategie", "creation", "calendrier", "statistiques"].map((agent) => (
+                <form key={agent} action={runAgentAction}>
+                  <input type="hidden" name="clientId" value={client.id} />
+                  <input type="hidden" name="agent" value={agent} />
+                  <button className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-sm" type="submit">
+                    Lancer {agent === "strategie" ? "la stratégie" : agent === "creation" ? "la création" : agent === "calendrier" ? "le calendrier" : "les statistiques"}
+                  </button>
+                </form>
+              ))}
+            </div>
+            <p className="mt-3 text-sm text-[var(--muted)]">
+              La préparation enchaîne stratégie, création et calendrier. Rien n&apos;est publié sans validation.
+            </p>
+          </Panel>
+        ) : null}
+
+        <Panel title="Stratégie">
+          {strategy ? (
+            <>
+              <p className="whitespace-pre-wrap text-sm">{strategy.body}</p>
+              <p className="mt-2 text-xs text-[var(--muted)]">
+                Source {strategy.source} · {strategy.created_at}
+              </p>
+            </>
+          ) : (
+            <p className="text-sm text-[var(--muted)]">Aucune stratégie enregistrée.</p>
+          )}
+        </Panel>
+
+        <Panel title="Médias">
+          {user.role !== "client" ? (
+            <form action={uploadMediaAction} className="mb-4 flex flex-wrap gap-2">
+              <input type="hidden" name="clientId" value={client.id} />
+              <input className="text-sm" type="file" name="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" required />
+              <button className="rounded-full border border-[var(--line)] px-3 py-1 text-sm" type="submit">
+                Ajouter le fichier
+              </button>
+            </form>
+          ) : null}
+          {media.length === 0 ? (
+            <p className="text-sm text-[var(--muted)]">Aucun fichier. Les fichiers restent locaux et privés.</p>
+          ) : (
+            <ul className="space-y-2 text-sm">
+              {media.map((file) => (
+                <li key={file.id}>
+                  <a href={`/api/media/${file.id}`}>{file.original_name}</a> · {file.mime} · {file.size} octets · {file.id}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        <Panel title="Contenus">
+          <form action={createContentAction} className="mb-4 grid gap-3 md:grid-cols-2">
+            <input type="hidden" name="clientId" value={client.id} />
+            <select className="rounded-xl border border-[var(--line)] px-3 py-2" name="network" defaultValue="facebook">
+              {NETWORKS.map((network) => (
+                <option key={network} value={network}>
+                  {NETWORK_LABELS[network]}
+                </option>
+              ))}
+            </select>
+            <input className="rounded-xl border border-[var(--line)] px-3 py-2" name="title" placeholder="Titre" required />
+            <textarea className="rounded-xl border border-[var(--line)] px-3 py-2 md:col-span-2" name="body" placeholder="Texte" required />
+            <input className="rounded-xl border border-[var(--line)] px-3 py-2" name="hashtags" placeholder="Hashtags" />
+            <select className="rounded-xl border border-[var(--line)] px-3 py-2" name="mediaId" defaultValue="">
+              <option value="">Aucun fichier local</option>
+              {media.map((file) => (
+                <option key={file.id} value={file.id}>
+                  {file.original_name}
+                </option>
+              ))}
+            </select>
+            <input className="rounded-xl border border-[var(--line)] px-3 py-2 md:col-span-2" name="mediaUrl" placeholder="URL HTTPS publique du média, exigée par Instagram" />
+            <button className="w-fit rounded-full bg-[var(--accent)] px-4 py-2 text-sm text-white" type="submit">
+              Enregistrer le brouillon
+            </button>
+          </form>
+          {contents.length === 0 ? (
+            <p className="text-sm text-[var(--muted)]">Aucun contenu.</p>
+          ) : (
+            <ul className="space-y-3 text-sm">
+              {contents.map((content) => (
+                <li key={content.id} className="border-b border-[var(--line)] pb-3">
+                  <p className="font-medium">
+                    {content.title} · {NETWORK_LABELS[content.network as Network] ?? content.network} · {labelStatus(content.status)}
+                  </p>
+                  <p className="mt-1 whitespace-pre-wrap text-[var(--muted)]">{content.body}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        <Panel title="Publications et calendrier">
+          {publications.length === 0 ? (
+            <p className="text-sm text-[var(--muted)]">Aucune publication. Lancez l&apos;agent calendrier après des brouillons.</p>
+          ) : (
+            <ul className="space-y-3">
+              {publications.map((publication) => (
+                <li key={publication.id} className="border-b border-[var(--line)] pb-3 text-sm">
+                  <p className="font-medium">
+                    {publication.title} · {NETWORK_LABELS[publication.network as Network] ?? publication.network}
+                  </p>
+                  <p className="text-[var(--muted)]">
+                    {labelStatus(publication.status)} · {publication.scheduled_at ?? "sans créneau"}
+                    {publication.external_post_id ? ` · ${publication.external_post_id}` : ""}
+                  </p>
+                  {publication.last_error ? <p className="text-[var(--danger)]">{publication.last_error}</p> : null}
+                  <div className="mt-2 flex gap-2">
+                    {publication.status === "brouillon" || publication.status === "refuse" || publication.status === "echec" ? (
+                      <form action={submitPublicationAction}>
+                        <input type="hidden" name="publicationId" value={publication.id} />
+                        <button className="rounded-full border border-[var(--line)] px-3 py-1" type="submit">
+                          Soumettre
+                        </button>
+                      </form>
+                    ) : null}
+                    {publication.status === "valide" && user.role !== "client" ? (
+                      <form action={schedulePublicationAction}>
+                        <input type="hidden" name="publicationId" value={publication.id} />
+                        <button className="rounded-full border border-[var(--line)] px-3 py-1" type="submit">
+                          Programmer
+                        </button>
+                      </form>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        <Panel title="Statistiques">
+          <p className="whitespace-pre-wrap text-sm">{stats?.body ?? "Aucun rapport. Aucun chiffre n'est affiché sans source."}</p>
+          {stats ? <p className="mt-2 text-xs text-[var(--muted)]">Source {stats.source}</p> : null}
+        </Panel>
+
+        <Panel title="Historique">
+          {history.length === 0 ? (
+            <p className="text-sm text-[var(--muted)]">Aucune action.</p>
+          ) : (
+            <ul className="space-y-2 text-sm">
+              {history.map((entry, index) => (
+                <li key={`${entry.created_at}-${index}`}>
+                  {entry.created_at} · {entry.action} · {entry.detail}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+      </div>
+    </Shell>
+  );
+}

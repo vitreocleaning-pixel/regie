@@ -1,0 +1,108 @@
+import Link from "next/link";
+import { Panel, Shell } from "@/components/shell";
+import { requireUser } from "@/lib/auth";
+import { configuredNetworks, redirectUri } from "@/lib/connectors";
+import { getDb } from "@/lib/db";
+import { ollamaReady } from "@/lib/ollama";
+
+export default async function SetupGuidePage() {
+  const user = await requireUser();
+  const configured = configuredNetworks();
+  const clients = getDb().prepare("SELECT COUNT(*) AS count FROM clients").get() as { count: number };
+  const connected = getDb()
+    .prepare("SELECT COUNT(*) AS count FROM social_accounts WHERE status = 'connecte'")
+    .get() as { count: number };
+  const ollama = await ollamaReady();
+
+  const steps = [
+    {
+      title: "Ouvrir Régie",
+      done: true,
+      detail: "Le tableau de bord local répond sur http://127.0.0.1:3000.",
+    },
+    {
+      title: "Créer les espaces clients",
+      done: clients.count > 0,
+      detail:
+        clients.count > 0
+          ? `${clients.count} espace(s) client existent déjà.`
+          : "Créez un premier client pour séparer les fiches, les brouillons et les validations.",
+    },
+    {
+      title: "Garder Ollama actif",
+      done: ollama,
+      detail: ollama
+        ? "Ollama répond. Les agents de stratégie et de création peuvent rédiger en local."
+        : "Ollama ne répond pas. Relancez Ollama, puis rechargez cette page.",
+    },
+    {
+      title: "Enregistrer une application Meta",
+      done: configured.has("facebook"),
+      detail: configured.has("facebook")
+        ? "L'application Facebook / Instagram est enregistrée dans Régie."
+        : `Créez l'application sur developers.facebook.com, puis collez l'identifiant et le secret dans Connecteurs. URI de retour : ${redirectUri("facebook")}`,
+    },
+    {
+      title: "Connecter un premier réseau",
+      done: connected.count > 0,
+      detail:
+        connected.count > 0
+          ? `${connected.count} compte(s) connecté(s) après confirmation de l'API.`
+          : "Ouvrez un client, puis cliquez Connecter. Régie n'envoie rien tant que l'autorisation OAuth n'a pas réussi.",
+    },
+  ];
+
+  return (
+    <Shell user={user}>
+      <h1 className="mb-3 text-3xl font-semibold">Mise en service</h1>
+      <p className="mb-6 max-w-3xl text-sm text-[var(--muted)]">
+        Régie sert déjà à gérer les clients, préparer les contenus et bloquer tout envoi non autorisé. La publication
+        réelle commence seulement après une application développeur et une connexion confirmée.
+      </p>
+      <Panel title="Parcours">
+        <ol className="space-y-4">
+          {steps.map((step, index) => (
+            <li key={step.title} className="border-b border-[var(--line)] pb-4">
+              <p className="font-medium">
+                {index + 1}. {step.title} · {step.done ? "fait" : "à faire"}
+              </p>
+              <p className="mt-1 text-sm text-[var(--muted)]">{step.detail}</p>
+            </li>
+          ))}
+        </ol>
+      </Panel>
+      <div className="mt-4 grid gap-4 md:grid-cols-2">
+        <Panel title="Utiliser Régie maintenant">
+          <ul className="space-y-2 text-sm">
+            <li>
+              <Link href="/clients">Ouvrir les clients</Link>
+            </li>
+            <li>
+              <Link href="/validations">Valider les contenus</Link>
+            </li>
+            <li>
+              <Link href="/calendrier">Voir le calendrier</Link>
+            </li>
+            <li>
+              <Link href="/agents">Suivre les agents</Link>
+            </li>
+          </ul>
+        </Panel>
+        <Panel title="Préparer la publication">
+          <ul className="space-y-2 text-sm text-[var(--muted)]">
+            <li>Meta, pour Facebook et Instagram. URI : {redirectUri("facebook")}</li>
+            <li>Google Cloud, pour YouTube. URI : {redirectUri("youtube")}</li>
+            <li>LinkedIn. URI : {redirectUri("linkedin")}</li>
+            <li>TikTok reste bloqué tant que Régie n&apos;a pas une adresse HTTPS.</li>
+            <li>Instagram exige aussi une URL HTTPS publique du média.</li>
+          </ul>
+          {user.role === "owner" ? (
+            <p className="mt-3 text-sm">
+              <Link href="/connecteurs">Enregistrer les identifiants dans Connecteurs</Link>
+            </p>
+          ) : null}
+        </Panel>
+      </div>
+    </Shell>
+  );
+}

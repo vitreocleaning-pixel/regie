@@ -1,0 +1,335 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { runCalendarAgent, runCreationAgent, runPreparationPipeline, runStatsAgent, runStrategyAgent } from "@/lib/agents";
+import {
+  authenticate,
+  canAccessClient,
+  createOwner,
+  createSession,
+  createUser,
+  destroySession,
+  isTeam,
+  requireUser,
+} from "@/lib/auth";
+import { writeAudit } from "@/lib/audit";
+import {
+  clearConnection,
+  connectionBlockReason,
+  finishFacebookPage,
+  saveConnectorApp,
+} from "@/lib/connectors";
+import { getDb, newId, nowIso } from "@/lib/db";
+import { saveMedia } from "@/lib/media";
+import { processDuePublications } from "@/lib/publish";
+import { NETWORKS, type Network, type UserRole } from "@/lib/types";
+
+function text(form: FormData, key: string) {
+  return String(form.get(key) ?? "").trim();
+}
+
+function refreshClient(clientId: string) {
+  revalidatePath("/");
+  revalidatePath("/clients");
+  revalidatePath(`/clients/${clientId}`);
+  revalidatePath("/validations");
+  revalidatePath("/calendrier");
+  revalidatePath("/agents");
+  revalidatePath("/journal");
+  revalidatePath("/connecteurs");
+  revalidatePath("/mise-en-service");
+}
+
+export async function setupAction(form: FormData) {
+  const email = text(form, "email");
+  const password = text(form, "password");
+  const userId = createOwner(email, password);
+  await createSession(userId);
+  writeAudit({ actorId: userId, action: "compte.proprietaire", detail: "Compte propriétaire créé." });
+  redirect("/");
+}
+
+export async function loginAction(form: FormData) {
+  const user = authenticate(text(form, "email"), text(form, "password"));
+  if (!user) redirect("/login?erreur=1");
+  await createSession(user.id);
+  writeAudit({ actorId: user.id, action: "session.ouverte", detail: "Connexion réussie." });
+  redirect("/");
+}
+
+export async function logoutAction() {
+  const user = await requireUser();
+  await destroySession();
+  writeAudit({ actorId: user.id, action: "session.fermee", detail: "Déconnexion." });
+  redirect("/login");
+}
+
+export async function createClientAction(form: FormData) {
+  const user = await requireUser();
+  if (!isTeam(user)) throw new Error("Action réservée à l'équipe.");
+  const name = text(form, "name");
+  const activity = text(form, "activity");
+  if (!name || !activity) throw new Error("Le nom et l'activité sont obligatoires.");
+  const id = newId();
+  const stamp = nowIso();
+  const db = getDb();
+  db.prepare(
+    "INSERT INTO clients (id, name, activity, audience, notes, status, automation_suspended, created_at) VALUES (?, ?, ?, ?, ?, 'actif', 0, ?)",
+  ).run(id, name, activity, text(form, "audience"), text(form, "notes"), stamp);
+  db.prepare("INSERT INTO memberships (user_id, client_id, role) VALUES (?, ?, ?)").run(user.id, id, "owner");
+  for (const network of NETWORKS) {
+    db.prepare(
+      `INSERT INTO social_accounts
+       (id, client_id, network, status, display_name, external_id, last_error, updated_at)
+       VALUES (?, ?, ?, 'non_connecte', '', '', '', ?)`,
+    ).run(newId(), id, network, stamp);
+  }
+  writeAudit({ actorId: user.id, clientId: id, action: "client.cree", detail: `Espace créé pour ${name}.` });
+  refreshClient(id);
+  redirect(`/clients/${id}`);
+}
+
+export async function updateClientAction(form: FormData) {
+  const user = await requireUser();
+  const clientId = text(form, "clientId");
+  if (!canAccessClient(user, clientId) || !isTeam(user)) throw new Error("Accès refusé.");
+  const name = text(form, "name");
+  const activity = text(form, "activity");
+  if (!name || !activity) throw new Error("Le nom et l'activité sont obligatoires.");
+  getDb()
+    .prepare("UPDATE clients SET name = ?, activity = ?, audience = ?, notes = ? WHERE id = ?")
+    .run(name, activity, text(form, "audience"), text(form, "notes"), clientId);
+  writeAudit({ actorId: user.id, clientId, action: "client.modifie", detail: `Fiche mise à jour pour ${name}.` });
+  refreshClient(clientId);
+}
+
+export async function toggleClientAutomationAction(form: FormData) {
+  const user = await requireUser();
+  const clientId = text(form, "clientId");
+  if (!canAccessClient(user, clientId) || !isTeam(user)) throw new Error("Accès refusé.");
+  const client = getDb().prepare("SELECT automation_suspended FROM clients WHERE id = ?").get(clientId) as
+    | { automation_suspended: number }
+    | undefined;
+  if (!client) throw new Error("Client introuvable.");
+  const next = client.automation_suspended === 1 ? 0 : 1;
+  getDb().prepare("UPDATE clients SET automation_suspended = ? WHERE id = ?").run(next, clientId);
+  writeAudit({
+    actorId: user.id,
+    clientId,
+    action: next === 1 ? "automatisation.suspendue" : "automatisation.reprise",
+    detail: next === 1 ? "Automatisations du client suspendues." : "Automatisations du client reprises.",
+  });
+  refreshClient(clientId);
+}
+
+export async function toggleGlobalPauseAction() {
+  const user = await requireUser();
+  if (user.role !== "owner") throw new Error("Action réservée au propriétaire.");
+  const current = getDb().prepare("SELECT value FROM settings WHERE key = ?").get("automations_paused") as { value: string };
+  const next = current.value === "1" ? "0" : "1";
+  getDb().prepare("UPDATE settings SET value = ? WHERE key = ?").run(next, "automations_paused");
+  writeAudit({
+    actorId: user.id,
+    action: next === "1" ? "automatisation.globale.suspendue" : "automatisation.globale.reprise",
+    detail: next === "1" ? "Toutes les automatisations sont suspendues." : "Les automatisations globales sont reprises.",
+  });
+  revalidatePath("/");
+}
+
+export async function requestConnectionAction(form: FormData) {
+  const user = await requireUser();
+  const clientId = text(form, "clientId");
+  const network = text(form, "network") as Network;
+  if (!canAccessClient(user, clientId) || !isTeam(user)) throw new Error("Accès refusé.");
+  if (!NETWORKS.includes(network)) throw new Error("Réseau inconnu.");
+  const blocked = connectionBlockReason(network);
+  if (blocked) {
+    getDb()
+      .prepare("UPDATE social_accounts SET status = 'non_connecte', last_error = ?, updated_at = ? WHERE client_id = ? AND network = ?")
+      .run(blocked, nowIso(), clientId, network);
+    writeAudit({ actorId: user.id, clientId, action: "reseau.connexion.refusee", detail: `${network}: ${blocked}` });
+    refreshClient(clientId);
+    return;
+  }
+  redirect(`/api/oauth/${network === "instagram" ? "facebook" : network}/start?clientId=${encodeURIComponent(clientId)}`);
+}
+
+export async function chooseFacebookPageAction(form: FormData) {
+  const user = await requireUser();
+  const clientId = text(form, "clientId");
+  const pageId = text(form, "pageId");
+  if (!canAccessClient(user, clientId) || !isTeam(user)) throw new Error("Accès refusé.");
+  try {
+    await finishFacebookPage(clientId, pageId);
+    writeAudit({ actorId: user.id, clientId, action: "reseau.connecte", detail: `Page Facebook ${pageId} confirmée par Meta.` });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "Choix de Page refusé.";
+    clearConnection(clientId, "facebook", detail);
+    writeAudit({ actorId: user.id, clientId, action: "reseau.connexion.refusee", detail });
+  }
+  refreshClient(clientId);
+}
+
+export async function disconnectNetworkAction(form: FormData) {
+  const user = await requireUser();
+  const clientId = text(form, "clientId");
+  const network = text(form, "network") as Network;
+  if (!canAccessClient(user, clientId) || !isTeam(user)) throw new Error("Accès refusé.");
+  clearConnection(clientId, network, "Connexion retirée localement. Aucun jeton n'est conservé.");
+  writeAudit({ actorId: user.id, clientId, action: "reseau.deconnecte", detail: `${network} déconnecté.` });
+  refreshClient(clientId);
+}
+
+export async function createContentAction(form: FormData) {
+  const user = await requireUser();
+  const clientId = text(form, "clientId");
+  const network = text(form, "network") as Network;
+  if (!canAccessClient(user, clientId)) throw new Error("Accès refusé.");
+  if (!NETWORKS.includes(network)) throw new Error("Réseau inconnu.");
+  const title = text(form, "title");
+  const body = text(form, "body");
+  if (!title || !body) throw new Error("Titre et texte obligatoires.");
+  getDb()
+    .prepare(
+      "INSERT INTO contents (id, client_id, network, title, body, hashtags, status, media_id, media_url, created_at) VALUES (?, ?, ?, ?, ?, ?, 'brouillon', ?, ?, ?)",
+    )
+    .run(newId(), clientId, network, title, body, text(form, "hashtags"), text(form, "mediaId") || null, text(form, "mediaUrl"), nowIso());
+  writeAudit({ actorId: user.id, clientId, action: "contenu.cree", detail: title });
+  refreshClient(clientId);
+}
+
+export async function uploadMediaAction(form: FormData) {
+  const user = await requireUser();
+  const clientId = text(form, "clientId");
+  if (!canAccessClient(user, clientId) || !isTeam(user)) throw new Error("Accès refusé.");
+  const file = form.get("file");
+  if (!(file instanceof File)) throw new Error("Aucun fichier reçu.");
+  await saveMedia(clientId, file);
+  writeAudit({ actorId: user.id, clientId, action: "media.ajoute", detail: file.name });
+  refreshClient(clientId);
+}
+
+export async function submitPublicationAction(form: FormData) {
+  const user = await requireUser();
+  const publicationId = text(form, "publicationId");
+  const publication = getDb()
+    .prepare("SELECT id, client_id, status FROM publications WHERE id = ?")
+    .get(publicationId) as { id: string; client_id: string; status: string } | undefined;
+  if (!publication || !canAccessClient(user, publication.client_id)) throw new Error("Accès refusé.");
+  if (publication.status !== "brouillon" && publication.status !== "refuse" && publication.status !== "echec") {
+    throw new Error("Seuls un brouillon, un refus ou un échec peuvent être soumis.");
+  }
+  getDb().prepare("UPDATE publications SET status = 'en_validation', last_error = '', updated_at = ? WHERE id = ?").run(nowIso(), publicationId);
+  writeAudit({
+    actorId: user.id,
+    clientId: publication.client_id,
+    action: "publication.soumise",
+    detail: `Publication ${publicationId} envoyée en validation.`,
+  });
+  refreshClient(publication.client_id);
+}
+
+export async function decidePublicationAction(form: FormData) {
+  const user = await requireUser();
+  if (!isTeam(user)) throw new Error("La validation est réservée à l'équipe.");
+  const publicationId = text(form, "publicationId");
+  const decision = text(form, "decision");
+  const publication = getDb()
+    .prepare("SELECT id, client_id, status FROM publications WHERE id = ?")
+    .get(publicationId) as { id: string; client_id: string; status: string } | undefined;
+  if (!publication || !canAccessClient(user, publication.client_id)) throw new Error("Accès refusé.");
+  if (publication.status !== "en_validation") throw new Error("Cette publication n'attend pas de validation.");
+  if (decision !== "valide" && decision !== "refuse") throw new Error("Décision invalide.");
+  getDb().prepare("UPDATE publications SET status = ?, updated_at = ? WHERE id = ?").run(decision, nowIso(), publicationId);
+  getDb()
+    .prepare(
+      "INSERT INTO approvals (id, publication_id, client_id, decision, comment, actor_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run(newId(), publicationId, publication.client_id, decision, text(form, "comment"), user.id, nowIso());
+  writeAudit({
+    actorId: user.id,
+    clientId: publication.client_id,
+    action: decision === "valide" ? "publication.validee" : "publication.refusee",
+    detail: `Publication ${publicationId}.`,
+  });
+  refreshClient(publication.client_id);
+}
+
+export async function schedulePublicationAction(form: FormData) {
+  const user = await requireUser();
+  const publicationId = text(form, "publicationId");
+  const publication = getDb()
+    .prepare("SELECT id, client_id, status, scheduled_at FROM publications WHERE id = ?")
+    .get(publicationId) as
+    | { id: string; client_id: string; status: string; scheduled_at: string | null }
+    | undefined;
+  if (!publication || !canAccessClient(user, publication.client_id) || !isTeam(user)) throw new Error("Accès refusé.");
+  const required = getDb().prepare("SELECT value FROM settings WHERE key = ?").get("human_approval_required") as {
+    value: string;
+  };
+  if (required.value === "1" && publication.status !== "valide") {
+    throw new Error("Validation humaine obligatoire avant programmation.");
+  }
+  if (!publication.scheduled_at) throw new Error("Aucun créneau n'est défini.");
+  getDb().prepare("UPDATE publications SET status = 'programme', updated_at = ? WHERE id = ?").run(nowIso(), publicationId);
+  writeAudit({
+    actorId: user.id,
+    clientId: publication.client_id,
+    action: "publication.programmee",
+    detail: `Publication ${publicationId} programmée. Aucun envoi immédiat.`,
+  });
+  refreshClient(publication.client_id);
+}
+
+export async function runAgentAction(form: FormData) {
+  const user = await requireUser();
+  const clientId = text(form, "clientId");
+  const agent = text(form, "agent");
+  if (!canAccessClient(user, clientId) || !isTeam(user)) throw new Error("Accès refusé.");
+  if (agent === "strategie") await runStrategyAgent(clientId, user.id);
+  else if (agent === "creation") await runCreationAgent(clientId, user.id);
+  else if (agent === "calendrier") runCalendarAgent(clientId, user.id);
+  else if (agent === "statistiques") await runStatsAgent(clientId, user.id);
+  else if (agent === "preparation") await runPreparationPipeline(clientId, user.id);
+  else throw new Error("Agent inconnu.");
+  refreshClient(clientId);
+}
+
+export async function processQueueAction() {
+  const user = await requireUser();
+  if (!isTeam(user)) throw new Error("Action réservée à l'équipe.");
+  await processDuePublications(user.id);
+  revalidatePath("/");
+  revalidatePath("/calendrier");
+  revalidatePath("/journal");
+}
+
+export async function saveConnectorAction(form: FormData) {
+  const user = await requireUser();
+  if (user.role !== "owner") throw new Error("Action réservée au propriétaire.");
+  const network = text(form, "network") as Network;
+  const appId = text(form, "appId");
+  const secret = text(form, "secret");
+  if (!NETWORKS.includes(network) || network === "instagram") throw new Error("Réseau invalide.");
+  if (!appId || !secret) throw new Error("Identifiant et secret obligatoires.");
+  saveConnectorApp(network, appId, secret);
+  writeAudit({ actorId: user.id, action: "connecteur.enregistre", detail: `Application ${network} enregistrée. Le secret n'est pas journalisé.` });
+  revalidatePath("/connecteurs");
+  revalidatePath("/mise-en-service");
+}
+
+export async function createTeamUserAction(form: FormData) {
+  const user = await requireUser();
+  if (user.role !== "owner") throw new Error("Action réservée au propriétaire.");
+  const role = text(form, "role") as UserRole;
+  if (role !== "operator" && role !== "client") throw new Error("Rôle invalide.");
+  const userId = createUser(text(form, "email"), text(form, "password"), role);
+  const clientId = text(form, "clientId");
+  if (role === "client") {
+    if (!clientId) throw new Error("Un compte client doit être rattaché à un espace.");
+    getDb().prepare("INSERT INTO memberships (user_id, client_id, role) VALUES (?, ?, ?)").run(userId, clientId, "client");
+  }
+  writeAudit({ actorId: user.id, clientId: clientId || null, action: "compte.cree", detail: `Compte ${role} créé.` });
+  revalidatePath("/equipe");
+}

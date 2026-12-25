@@ -1,0 +1,153 @@
+import Link from "next/link";
+import { processQueueAction, toggleGlobalPauseAction } from "@/app/actions";
+import { Panel, Shell } from "@/components/shell";
+import { requireUser, visibleClientFilter } from "@/lib/auth";
+import { configuredNetworks } from "@/lib/connectors";
+import { getDb } from "@/lib/db";
+import { ollamaReady } from "@/lib/ollama";
+
+export default async function HomePage() {
+  const user = await requireUser();
+  const db = getDb();
+  const scope = visibleClientFilter(user);
+  const clients = db.prepare(`SELECT COUNT(*) AS count FROM clients WHERE ${scope.sql}`).get(...scope.params) as {
+    count: number;
+  };
+  const pending = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM publications JOIN clients ON clients.id = publications.client_id
+       WHERE publications.status = 'en_validation' AND ${scope.sql}`,
+    )
+    .get(...scope.params) as { count: number };
+  const scheduled = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM publications JOIN clients ON clients.id = publications.client_id
+       WHERE publications.status = 'programme' AND ${scope.sql}`,
+    )
+    .get(...scope.params) as { count: number };
+  const failed = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM publications JOIN clients ON clients.id = publications.client_id
+       WHERE publications.status = 'echec' AND ${scope.sql}`,
+    )
+    .get(...scope.params) as { count: number };
+  const published = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM publications JOIN clients ON clients.id = publications.client_id
+       WHERE publications.status = 'publie' AND ${scope.sql}`,
+    )
+    .get(...scope.params) as { count: number };
+  const connected = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM social_accounts JOIN clients ON clients.id = social_accounts.client_id
+       WHERE social_accounts.status = 'connecte' AND ${scope.sql}`,
+    )
+    .get(...scope.params) as { count: number };
+  const paused = db.prepare("SELECT value FROM settings WHERE key = 'automations_paused'").get() as { value: string };
+  const apps = configuredNetworks();
+  const ollama = await ollamaReady();
+  const recent = db
+    .prepare(
+      `SELECT clients.id, clients.name, clients.activity, clients.automation_suspended
+       FROM clients WHERE ${scope.sql} ORDER BY clients.created_at DESC LIMIT 8`,
+    )
+    .all(...scope.params) as { id: string; name: string; activity: string; automation_suspended: number }[];
+
+  return (
+    <Shell user={user}>
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-semibold">Tableau de bord</h1>
+          <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">
+            Les publications restent bloquées tant qu&apos;un humain ne les a pas validées. Un réseau n&apos;est
+            connecté qu&apos;après une autorisation OAuth confirmée par l&apos;API. La file est traitée chaque minute,
+            et aussi à la demande.
+          </p>
+        </div>
+        <div className="flex gap-3">
+          {user.role !== "client" ? (
+            <form action={processQueueAction}>
+              <button className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm text-white" type="submit">
+                Traiter la file
+              </button>
+            </form>
+          ) : null}
+          {user.role === "owner" ? (
+            <form action={toggleGlobalPauseAction}>
+              <button className="rounded-full border border-[var(--line)] px-4 py-2 text-sm" type="submit">
+                {paused.value === "1" ? "Reprendre les automatisations" : "Suspendre les automatisations"}
+              </button>
+            </form>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="mb-6">
+        <Panel title="État actuel">
+          <ul className="space-y-2 text-sm">
+            <li>Régie locale : en service sur cette machine.</li>
+            <li>Agents : {ollama ? "Ollama répond, la rédaction locale est disponible." : "Ollama ne répond pas. Relancez Ollama pour les agents."}</li>
+            <li>
+              Publication :{" "}
+              {connected.count > 0
+                ? "un réseau est connecté. Un envoi reste soumis à la validation humaine."
+                : "bloquée. Aucun réseau n'est connecté, donc aucun envoi ne part."}
+            </li>
+            <li>
+              Applications développeur :{" "}
+              {apps.size > 0 ? `${apps.size} réseau(x) enregistré(s).` : "aucune. La connexion réelle attend ces identifiants."}
+            </li>
+            <li>
+              Automatisations : {paused.value === "1" ? "suspendues." : "actives."}
+            </li>
+          </ul>
+          <p className="mt-3 text-sm">
+            <Link href="/mise-en-service">Voir le parcours de mise en service</Link>
+            {" · "}
+            <Link href="/clients">Ouvrir les clients</Link>
+          </p>
+        </Panel>
+      </div>
+
+      <div className="mb-6 grid gap-4 md:grid-cols-3 lg:grid-cols-6">
+        {[
+          ["Clients", clients.count],
+          ["Réseaux connectés", connected.count],
+          ["À valider", pending.count],
+          ["Programmées", scheduled.count],
+          ["Échecs", failed.count],
+          ["Publiées", published.count],
+        ].map(([label, value]) => (
+          <div key={label} className="rounded-2xl border border-[var(--line)] bg-[var(--panel)] p-4">
+            <p className="text-sm text-[var(--muted)]">{label}</p>
+            <p className="mt-2 text-3xl font-semibold">{value}</p>
+          </div>
+        ))}
+      </div>
+
+      <Panel title="Clients récents">
+        {recent.length === 0 ? (
+          <p className="text-sm text-[var(--muted)]">
+            Aucun client. <Link href="/clients/nouveau">Créer le premier espace</Link>.
+          </p>
+        ) : (
+          <ul className="divide-y divide-[var(--line)]">
+            {recent.map((client) => (
+              <li key={client.id} className="flex items-center justify-between py-3">
+                <div>
+                  <Link href={`/clients/${client.id}`} className="font-medium">
+                    {client.name}
+                  </Link>
+                  <p className="text-sm text-[var(--muted)]">{client.activity}</p>
+                </div>
+                <span className="text-sm text-[var(--muted)]">
+                  {client.automation_suspended === 1 ? "Automatisations suspendues" : "Automatisations actives"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+    </Shell>
+  );
+}
