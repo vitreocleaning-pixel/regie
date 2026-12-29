@@ -1,4 +1,5 @@
 import { writeAudit } from "./audit";
+import { usesExternalContent } from "./campaign";
 import { readAccessToken } from "./connectors";
 import { getDb, newId, nowIso } from "./db";
 import { errorText, readJson } from "./http";
@@ -74,6 +75,11 @@ function mentionsActivity(text: string, activity: string) {
 
 export async function runStrategyAgent(clientId: string, actorId: string) {
   const client = clientOrThrow(clientId);
+  if (usesExternalContent(client.name, client.activity)) {
+    const detail = "Contenu préparé en externe. Aucune stratégie n'est rédigée.";
+    recordRun(clientId, "strategie", "bloque", detail);
+    return { ok: false as const, error: detail };
+  }
   try {
     const prompt = `Tu es un stratège éditorial. Réponds uniquement en français, sans titre marketing.
 Client: ${client.name}
@@ -106,6 +112,11 @@ Interdit: inventer une autre activité.`;
 
 export async function runCreationAgent(clientId: string, actorId: string) {
   const client = clientOrThrow(clientId);
+  if (usesExternalContent(client.name, client.activity)) {
+    const detail = "Contenu préparé en externe. Aucun brouillon n'est rédigé.";
+    recordRun(clientId, "creation", "bloque", detail);
+    return { ok: false as const, error: detail };
+  }
   const strategy = getDb()
     .prepare("SELECT body FROM strategies WHERE client_id = ? ORDER BY created_at DESC LIMIT 1")
     .get(clientId) as { body: string } | undefined;
@@ -156,7 +167,7 @@ export function runCalendarAgent(clientId: string, actorId: string) {
     .all(clientId) as { id: string; network: Network }[];
 
   if (drafts.length === 0) {
-    const detail = "Aucun brouillon sans créneau.";
+    const detail = "Aucun contenu à placer. Enregistrez un brouillon, puis relancez le calendrier.";
     recordRun(clientId, "calendrier", "echec", detail);
     return { ok: false as const, error: detail };
   }
@@ -214,16 +225,6 @@ async function collectNetworkStats(clientId: string, network: Network) {
       const payload = await readJson(response);
       if (!response.ok) return `instagram: lecture refusée. ${errorText(payload, "erreur API")}`;
       return `instagram: ${String(payload.username ?? account.displayName)}, abonnés ${String(payload.followers_count ?? "non fourni")}, médias ${String(payload.media_count ?? "non fourni")}.`;
-    }
-    if (network === "youtube") {
-      const response = await fetch(
-        "https://www.googleapis.com/youtube/v3/channels?part=statistics,snippet&mine=true",
-        { headers: { Authorization: `Bearer ${account.token}` } },
-      );
-      const payload = await readJson(response);
-      const item = Array.isArray(payload.items) ? (payload.items[0] as { statistics?: Record<string, string>; snippet?: { title?: string } }) : undefined;
-      if (!response.ok || !item) return `youtube: lecture refusée. ${errorText(payload, "erreur API")}`;
-      return `youtube: ${item.snippet?.title ?? account.displayName}, abonnés ${item.statistics?.subscriberCount ?? "non fourni"}, vues ${item.statistics?.viewCount ?? "non fourni"}, vidéos ${item.statistics?.videoCount ?? "non fourni"}.`;
     }
     if (network === "tiktok") {
       const response = await fetch("https://open.tiktokapis.com/v2/user/info/?fields=display_name,follower_count,video_count", {

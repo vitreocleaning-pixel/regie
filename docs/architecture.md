@@ -18,8 +18,8 @@ Budget : 0 €.
 ## Connecteurs
 
 - Facebook et Instagram : application Meta, OAuth, jeton de Page, confirmation Graph.
-- YouTube : OAuth Google, lecture de chaîne, envoi `videos.insert`.
 - LinkedIn : OAuth, identité `userinfo`, publication Posts API.
+- YouTube : retiré, aucune chaîne n'est reliée.
 - TikTok : OAuth et Content Posting API, bloqués tant que l'URI de retour n'est pas HTTPS.
 
 ## Phases restantes

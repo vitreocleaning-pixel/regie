@@ -1,9 +1,8 @@
+import { NetworkChip } from "@/components/network-chip";
 import { Panel, Shell } from "@/components/shell";
 import { requireUser, visibleClientFilter } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { labelStatus } from "@/lib/labels";
-import { NETWORK_LABELS } from "@/lib/networks";
-import type { Network } from "@/lib/types";
 
 export default async function CalendarPage() {
   const user = await requireUser();
@@ -29,7 +28,7 @@ export default async function CalendarPage() {
 
   return (
     <Shell user={user}>
-      <h1 className="mb-6 text-3xl font-semibold">Calendrier</h1>
+      <h1 className="page-title mb-6">Calendrier</h1>
       <Panel title={`${rows.length} créneau(x)`}>
         {rows.length === 0 ? (
           <p className="text-sm text-[var(--muted)]">Aucun créneau.</p>
@@ -40,8 +39,10 @@ export default async function CalendarPage() {
                 <p className="font-medium">
                   {row.scheduled_at} · {row.name}
                 </p>
-                <p>
-                  {row.title} · {NETWORK_LABELS[row.network as Network] ?? row.network} · {labelStatus(row.status)}
+                <p className="mt-1 flex flex-wrap items-center gap-2">
+                  <span>{row.title}</span>
+                  <NetworkChip network={row.network} />
+                  <span className="text-[var(--muted)]">{labelStatus(row.status)}</span>
                 </p>
                 {row.last_error ? <p className="text-[var(--danger)]">{row.last_error}</p> : null}
               </li>

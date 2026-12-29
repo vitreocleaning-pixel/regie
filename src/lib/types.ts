@@ -2,7 +2,6 @@ export const NETWORKS = [
   "facebook",
   "instagram",
   "tiktok",
-  "youtube",
   "linkedin",
 ] as const;
 

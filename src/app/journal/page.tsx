@@ -20,7 +20,7 @@ export default async function JournalPage() {
 
   return (
     <Shell user={user}>
-      <h1 className="mb-6 text-3xl font-semibold">Journal</h1>
+      <h1 className="page-title mb-6">Journal</h1>
       <Panel title="Historique des actions">
         {rows.length === 0 ? (
           <p className="text-sm text-[var(--muted)]">Aucune action.</p>

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { writeAudit } from "./audit";
-import { readAccessToken } from "./connectors";
+import { ensureFreshAccessToken, readAccessToken } from "./connectors";
 import { getDb, nowIso } from "./db";
 import { errorText, readJson } from "./http";
 import { getMedia, mediaPath } from "./media";
@@ -33,6 +33,23 @@ async function publishFacebook(clientId: string, content: ContentRow) {
   const account = readAccessToken(clientId, "facebook");
   if (!account || account.status !== "connecte" || !account.externalId) {
     return { ok: false as const, error: "Compte Facebook non connecté. Aucun envoi n'a été tenté." };
+  }
+  if (content.media_id) {
+    const media = getMedia(content.media_id);
+    if (media?.mime.startsWith("image/")) {
+      const bytes = readFileSync(mediaPath(media.client_id, media.stored_name));
+      const body = new FormData();
+      body.set("caption", messageOf(content));
+      body.set("access_token", account.token);
+      body.set("source", new Blob([new Uint8Array(bytes)], { type: media.mime }), media.original_name);
+      const photo = await fetch(`${GRAPH}/${account.externalId}/photos`, { method: "POST", body });
+      const posted = await readJson(photo);
+      const externalId = typeof posted.post_id === "string" ? posted.post_id : posted.id;
+      if (!photo.ok || typeof externalId !== "string") {
+        return { ok: false as const, error: errorText(posted, "Meta a refusé la photo Facebook.") };
+      }
+      return { ok: true as const, externalId };
+    }
   }
   const response = await fetch(`${GRAPH}/${account.externalId}/feed`, {
     method: "POST",
@@ -86,52 +103,6 @@ async function publishInstagram(clientId: string, content: ContentRow) {
   return { ok: true as const, externalId: published.id };
 }
 
-async function publishYoutube(clientId: string, content: ContentRow) {
-  const account = readAccessToken(clientId, "youtube");
-  if (!account || account.status !== "connecte") {
-    return { ok: false as const, error: "Compte YouTube non connecté. Aucun envoi n'a été tenté." };
-  }
-  if (!content.media_id) {
-    return { ok: false as const, error: "YouTube exige un fichier vidéo. Aucun envoi n'a été tenté." };
-  }
-  const media = getMedia(content.media_id);
-  if (!media || !media.mime.startsWith("video/")) {
-    return { ok: false as const, error: "Le média associé n'est pas une vidéo. Aucun envoi n'a été tenté." };
-  }
-  const bytes = readFileSync(mediaPath(media.client_id, media.stored_name));
-  const start = await fetch(
-    "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${account.token}`,
-        "Content-Type": "application/json; charset=utf-8",
-        "X-Upload-Content-Length": String(bytes.length),
-        "X-Upload-Content-Type": media.mime,
-      },
-      body: JSON.stringify({
-        snippet: { title: content.title.slice(0, 100), description: messageOf(content) },
-        status: { privacyStatus: "public" },
-      }),
-    },
-  );
-  const location = start.headers.get("location");
-  if (!start.ok || !location) {
-    const payload = await readJson(start);
-    return { ok: false as const, error: errorText(payload, "YouTube a refusé l'ouverture de l'envoi.") };
-  }
-  const upload = await fetch(location, {
-    method: "PUT",
-    headers: { "Content-Type": media.mime, "Content-Length": String(bytes.length) },
-    body: bytes,
-  });
-  const payload = await readJson(upload);
-  if (!upload.ok || typeof payload.id !== "string") {
-    return { ok: false as const, error: errorText(payload, "YouTube a refusé le fichier vidéo.") };
-  }
-  return { ok: true as const, externalId: payload.id };
-}
-
 async function publishLinkedin(clientId: string, content: ContentRow) {
   const account = readAccessToken(clientId, "linkedin");
   if (!account || account.status !== "connecte" || !account.externalId) {
@@ -163,7 +134,7 @@ async function publishLinkedin(clientId: string, content: ContentRow) {
 }
 
 async function publishTiktok(clientId: string, content: ContentRow) {
-  const account = readAccessToken(clientId, "tiktok");
+  const account = await ensureFreshAccessToken(clientId, "tiktok");
   if (!account || account.status !== "connecte") {
     return { ok: false as const, error: "Compte TikTok non connecté. Aucun envoi n'a été tenté." };
   }
@@ -236,7 +207,6 @@ async function publishTiktok(clientId: string, content: ContentRow) {
 async function attemptPublish(clientId: string, network: string, content: ContentRow) {
   if (network === "facebook") return publishFacebook(clientId, content);
   if (network === "instagram") return publishInstagram(clientId, content);
-  if (network === "youtube") return publishYoutube(clientId, content);
   if (network === "linkedin") return publishLinkedin(clientId, content);
   if (network === "tiktok") return publishTiktok(clientId, content);
   return { ok: false as const, error: "Réseau inconnu. Aucun envoi n'a été tenté." };

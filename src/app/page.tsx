@@ -1,13 +1,19 @@
 import Link from "next/link";
 import { processQueueAction, toggleGlobalPauseAction } from "@/app/actions";
 import { Panel, Shell } from "@/components/shell";
+import { SubmitButton } from "@/components/submit-button";
 import { requireUser, visibleClientFilter } from "@/lib/auth";
 import { configuredNetworks } from "@/lib/connectors";
 import { getDb } from "@/lib/db";
 import { ollamaReady } from "@/lib/ollama";
 
-export default async function HomePage() {
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ avis?: string }>;
+}) {
   const user = await requireUser();
+  const notice = (await searchParams).avis;
   const db = getDb();
   const scope = visibleClientFilter(user);
   const clients = db.prepare(`SELECT COUNT(*) AS count FROM clients WHERE ${scope.sql}`).get(...scope.params) as {
@@ -57,7 +63,7 @@ export default async function HomePage() {
     <Shell user={user}>
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-semibold">Tableau de bord</h1>
+          <h1 className="page-title">Tableau de bord</h1>
           <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">
             Les publications restent bloquées tant qu&apos;un humain ne les a pas validées. Un réseau n&apos;est
             connecté qu&apos;après une autorisation OAuth confirmée par l&apos;API. La file est traitée chaque minute,
@@ -67,14 +73,12 @@ export default async function HomePage() {
         <div className="flex gap-3">
           {user.role !== "client" ? (
             <form action={processQueueAction}>
-              <button className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm text-white" type="submit">
-                Traiter la file
-              </button>
+              <SubmitButton tone="solid">Traiter la file</SubmitButton>
             </form>
           ) : null}
           {user.role === "owner" ? (
             <form action={toggleGlobalPauseAction}>
-              <button className="rounded-full border border-[var(--line)] px-4 py-2 text-sm" type="submit">
+              <button className="btn btn-outline" type="submit">
                 {paused.value === "1" ? "Reprendre les automatisations" : "Suspendre les automatisations"}
               </button>
             </form>
@@ -82,10 +86,12 @@ export default async function HomePage() {
         </div>
       </div>
 
+      {notice ? <p className="notice mb-6">{notice}</p> : null}
+
       <div className="mb-6">
         <Panel title="État actuel">
           <ul className="space-y-2 text-sm">
-            <li>Régie locale : en service sur cette machine.</li>
+            <li>Pubnevo local : en service sur cette machine.</li>
             <li>Agents : {ollama ? "Ollama répond, la rédaction locale est disponible." : "Ollama ne répond pas. Relancez Ollama pour les agents."}</li>
             <li>
               Publication :{" "}
@@ -118,7 +124,7 @@ export default async function HomePage() {
           ["Échecs", failed.count],
           ["Publiées", published.count],
         ].map(([label, value]) => (
-          <div key={label} className="rounded-2xl border border-[var(--line)] bg-[var(--panel)] p-4">
+          <div key={label} className="stat-card">
             <p className="text-sm text-[var(--muted)]">{label}</p>
             <p className="mt-2 text-3xl font-semibold">{value}</p>
           </div>

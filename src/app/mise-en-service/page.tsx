@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Panel, Shell } from "@/components/shell";
 import { requireUser } from "@/lib/auth";
-import { configuredNetworks, redirectUri } from "@/lib/connectors";
+import { configuredNetworks, httpsReadiness, redirectUri } from "@/lib/connectors";
 import { getDb } from "@/lib/db";
 import { ollamaReady } from "@/lib/ollama";
 
@@ -13,10 +13,11 @@ export default async function SetupGuidePage() {
     .prepare("SELECT COUNT(*) AS count FROM social_accounts WHERE status = 'connecte'")
     .get() as { count: number };
   const ollama = await ollamaReady();
+  const https = httpsReadiness();
 
   const steps = [
     {
-      title: "Ouvrir Régie",
+      title: "Ouvrir Pubnevo",
       done: true,
       detail: "Le tableau de bord local répond sur http://127.0.0.1:3000.",
     },
@@ -39,7 +40,7 @@ export default async function SetupGuidePage() {
       title: "Enregistrer une application Meta",
       done: configured.has("facebook"),
       detail: configured.has("facebook")
-        ? "L'application Facebook / Instagram est enregistrée dans Régie."
+        ? "L'application Facebook / Instagram est enregistrée dans Pubnevo."
         : `Créez l'application sur developers.facebook.com, puis collez l'identifiant et le secret dans Connecteurs. URI de retour : ${redirectUri("facebook")}`,
     },
     {
@@ -48,15 +49,15 @@ export default async function SetupGuidePage() {
       detail:
         connected.count > 0
           ? `${connected.count} compte(s) connecté(s) après confirmation de l'API.`
-          : "Ouvrez un client, puis cliquez Connecter. Régie n'envoie rien tant que l'autorisation OAuth n'a pas réussi.",
+          : "Ouvrez un client, puis cliquez Connecter. Pubnevo n'envoie rien tant que l'autorisation OAuth n'a pas réussi.",
     },
   ];
 
   return (
     <Shell user={user}>
-      <h1 className="mb-3 text-3xl font-semibold">Mise en service</h1>
+      <h1 className="page-title mb-3">Mise en service</h1>
       <p className="mb-6 max-w-3xl text-sm text-[var(--muted)]">
-        Régie sert déjà à gérer les clients, préparer les contenus et bloquer tout envoi non autorisé. La publication
+        Pubnevo sert déjà à gérer les clients, préparer les contenus et bloquer tout envoi non autorisé. La publication
         réelle commence seulement après une application développeur et une connexion confirmée.
       </p>
       <Panel title="Parcours">
@@ -72,7 +73,7 @@ export default async function SetupGuidePage() {
         </ol>
       </Panel>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
-        <Panel title="Utiliser Régie maintenant">
+        <Panel title="Utiliser Pubnevo maintenant">
           <ul className="space-y-2 text-sm">
             <li>
               <Link href="/clients">Ouvrir les clients</Link>
@@ -88,12 +89,23 @@ export default async function SetupGuidePage() {
             </li>
           </ul>
         </Panel>
+        <Panel title="Adresse HTTPS">
+          <p className="text-sm">
+            Pubnevo répond ici : {https.base}. {https.secure ? "Cette adresse est en HTTPS." : "Cette adresse est en HTTP, sur cette machine seulement."}
+          </p>
+          <ul className="mt-3 space-y-2 text-sm text-[var(--muted)]">
+            <li>Facebook peut recevoir un texte, puis une photo locale, après connexion Meta. L&apos;URI de retour est {https.facebookRedirect}.</li>
+            <li>Instagram ne télécharge pas un fichier de cet ordinateur. Meta doit ouvrir une adresse HTTPS publique qui contient l&apos;image. Sans cette adresse, aucun envoi Instagram n&apos;est tenté.</li>
+            <li>TikTok refuse aussi un retour en HTTP. L&apos;URI exigée serait {https.tiktokRedirect}. Elle n&apos;est utilisable que lorsqu&apos;elle commence par https://.</li>
+            <li>Une adresse publique stable demande un nom de domaine que vous possédez déjà. Pubnevo n&apos;en invente pas et n&apos;ouvre pas de service payant.</li>
+          </ul>
+        </Panel>
         <Panel title="Préparer la publication">
           <ul className="space-y-2 text-sm text-[var(--muted)]">
             <li>Meta, pour Facebook et Instagram. URI : {redirectUri("facebook")}</li>
-            <li>Google Cloud, pour YouTube. URI : {redirectUri("youtube")}</li>
             <li>LinkedIn. URI : {redirectUri("linkedin")}</li>
-            <li>TikTok reste bloqué tant que Régie n&apos;a pas une adresse HTTPS.</li>
+            <li>YouTube n&apos;est pas proposé : aucune chaîne n&apos;est reliée.</li>
+            <li>TikTok reste bloqué tant que Pubnevo n&apos;a pas une adresse HTTPS.</li>
             <li>Instagram exige aussi une URL HTTPS publique du média.</li>
           </ul>
           {user.role === "owner" ? (

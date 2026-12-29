@@ -4,7 +4,6 @@ export const NETWORK_LABELS: Record<Network, string> = {
   facebook: "Facebook",
   instagram: "Instagram",
   tiktok: "TikTok",
-  youtube: "YouTube",
   linkedin: "LinkedIn",
 };
 
@@ -25,11 +24,6 @@ export const NETWORK_FACTS: Record<
   tiktok: {
     cost: "API gratuite, audit obligatoire pour le public",
     gate: "Sans audit, publication limitée au privé et à 5 comptes par 24 h. Les règles officielles excluent un outil interne qui publie seulement pour les comptes gérés par l'équipe.",
-    publishReady: false,
-  },
-  youtube: {
-    cost: "Quota gratuit par défaut",
-    gate: "Projet Google Cloud et OAuth. Quota par défaut : 100 envois videos.insert par jour.",
     publishReady: false,
   },
   linkedin: {

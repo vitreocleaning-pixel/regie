@@ -14,6 +14,7 @@ import {
   requireUser,
 } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { prepareNinetyDayCampaign, usesExternalContent } from "@/lib/campaign";
 import {
   clearConnection,
   connectionBlockReason,
@@ -23,6 +24,7 @@ import {
 import { getDb, newId, nowIso } from "@/lib/db";
 import { saveMedia } from "@/lib/media";
 import { processDuePublications } from "@/lib/publish";
+import { scheduleNextWeek, submitNextWeek, validateNextWeek } from "@/lib/week";
 import { NETWORKS, type Network, type UserRole } from "@/lib/types";
 
 function text(form: FormData, key: string) {
@@ -150,7 +152,7 @@ export async function requestConnectionAction(form: FormData) {
       .run(blocked, nowIso(), clientId, network);
     writeAudit({ actorId: user.id, clientId, action: "reseau.connexion.refusee", detail: `${network}: ${blocked}` });
     refreshClient(clientId);
-    return;
+    redirect(`/clients/${clientId}?avis=${encodeURIComponent(blocked)}`);
   }
   redirect(`/api/oauth/${network === "instagram" ? "facebook" : network}/start?clientId=${encodeURIComponent(clientId)}`);
 }
@@ -282,27 +284,111 @@ export async function schedulePublicationAction(form: FormData) {
   refreshClient(publication.client_id);
 }
 
+export async function prepareCampaignAction(form: FormData) {
+  const user = await requireUser();
+  const clientId = text(form, "clientId");
+  if (!canAccessClient(user, clientId) || !isTeam(user)) throw new Error("Accès refusé.");
+  const result = prepareNinetyDayCampaign(clientId, user.id);
+  if (!result.ok) throw new Error(result.error);
+  refreshClient(clientId);
+}
+
+export async function submitWeekAction() {
+  const user = await requireUser();
+  if (!isTeam(user)) throw new Error("Action réservée à l'équipe.");
+  const count = submitNextWeek(user) ?? 0;
+  revalidatePath("/validations");
+  revalidatePath("/calendrier");
+  revalidatePath("/clients");
+  redirect(
+    `/validations?avis=${encodeURIComponent(
+      count === 0
+        ? "Aucun brouillon daté à soumettre dans les 7 prochains jours."
+        : `${count} publication(s) envoyée(s) en validation. Aucun envoi.`,
+    )}`,
+  );
+}
+
+export async function validateWeekAction() {
+  const user = await requireUser();
+  if (!isTeam(user)) throw new Error("La validation est réservée à l'équipe.");
+  const count = validateNextWeek(user);
+  revalidatePath("/validations");
+  revalidatePath("/calendrier");
+  revalidatePath("/clients");
+  redirect(
+    `/validations?avis=${encodeURIComponent(
+      count === 0 ? "Aucune publication en attente à valider dans les 7 prochains jours." : `${count} publication(s) validée(s). Aucun envoi.`,
+    )}`,
+  );
+}
+
+export async function scheduleWeekAction() {
+  const user = await requireUser();
+  if (!isTeam(user)) throw new Error("Action réservée à l'équipe.");
+  const count = scheduleNextWeek(user) ?? 0;
+  revalidatePath("/validations");
+  revalidatePath("/calendrier");
+  revalidatePath("/clients");
+  redirect(
+    `/validations?avis=${encodeURIComponent(
+      count === 0
+        ? "Aucune publication validée à programmer dans les 7 prochains jours."
+        : `${count} publication(s) programmée(s). L'envoi attend l'heure du créneau et une connexion réelle.`,
+    )}`,
+  );
+}
+
 export async function runAgentAction(form: FormData) {
   const user = await requireUser();
   const clientId = text(form, "clientId");
   const agent = text(form, "agent");
   if (!canAccessClient(user, clientId) || !isTeam(user)) throw new Error("Accès refusé.");
-  if (agent === "strategie") await runStrategyAgent(clientId, user.id);
-  else if (agent === "creation") await runCreationAgent(clientId, user.id);
-  else if (agent === "calendrier") runCalendarAgent(clientId, user.id);
-  else if (agent === "statistiques") await runStatsAgent(clientId, user.id);
-  else if (agent === "preparation") await runPreparationPipeline(clientId, user.id);
-  else throw new Error("Agent inconnu.");
+  const client = getDb().prepare("SELECT name, activity FROM clients WHERE id = ?").get(clientId) as
+    | { name: string; activity: string }
+    | undefined;
+  if (
+    client &&
+    usesExternalContent(client.name, client.activity) &&
+    (agent === "strategie" || agent === "creation" || agent === "preparation")
+  ) {
+    throw new Error("Le contenu de ce client est préparé en externe. Pubnevo n'en rédige aucun.");
+  }
+  let notice = "Action terminée.";
+  if (agent === "strategie") {
+    const result = await runStrategyAgent(clientId, user.id);
+    notice = result.ok ? "Stratégie enregistrée." : result.error;
+  } else if (agent === "creation") {
+    const result = await runCreationAgent(clientId, user.id);
+    notice = result.ok ? `${result.count} brouillon(s) créé(s). Aucun envoi.` : result.error;
+  } else if (agent === "calendrier") {
+    const result = runCalendarAgent(clientId, user.id);
+    notice = result.ok ? `${result.count} créneau(x) proposé(s). Rien n'a été envoyé.` : result.error;
+  } else if (agent === "statistiques") {
+    const result = await runStatsAgent(clientId, user.id);
+    notice = result.body;
+  } else if (agent === "preparation") {
+    const result = await runPreparationPipeline(clientId, user.id);
+    notice = result.ok ? "Préparation terminée. Rien n'a été envoyé." : result.error;
+  } else {
+    throw new Error("Agent inconnu.");
+  }
   refreshClient(clientId);
+  redirect(`/clients/${clientId}?avis=${encodeURIComponent(notice)}`);
 }
 
 export async function processQueueAction() {
   const user = await requireUser();
   if (!isTeam(user)) throw new Error("Action réservée à l'équipe.");
-  await processDuePublications(user.id);
+  const result = await processDuePublications(user.id);
   revalidatePath("/");
   revalidatePath("/calendrier");
   revalidatePath("/journal");
+  const notice =
+    "reason" in result && result.reason
+      ? result.reason
+      : `File traitée. ${result.published} publiée(s), ${result.blocked} bloquée(s), ${result.failed} échec(s). Aucun chiffre n'a été inventé.`;
+  redirect(`/?avis=${encodeURIComponent(notice)}`);
 }
 
 export async function saveConnectorAction(form: FormData) {

@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import {
   chooseFacebookPageAction,
   createContentAction,
+  prepareCampaignAction,
   disconnectNetworkAction,
   requestConnectionAction,
   runAgentAction,
@@ -11,16 +12,26 @@ import {
   updateClientAction,
   uploadMediaAction,
 } from "@/app/actions";
+import { NetworkChip } from "@/components/network-chip";
 import { Panel, Shell } from "@/components/shell";
+import { SubmitButton } from "@/components/submit-button";
 import { canAccessClient, requireUser } from "@/lib/auth";
+import { usesExternalContent } from "@/lib/campaign";
 import { getDb } from "@/lib/db";
 import { labelStatus } from "@/lib/labels";
 import { NETWORK_LABELS } from "@/lib/networks";
 import { NETWORKS, type Network } from "@/lib/types";
 
-export default async function ClientPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ClientPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ avis?: string }>;
+}) {
   const user = await requireUser();
   const { id } = await params;
+  const notice = (await searchParams).avis;
   if (!canAccessClient(user, id)) notFound();
   const db = getDb();
   const client = db
@@ -71,6 +82,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
     .prepare("SELECT action, detail, created_at FROM audit_log WHERE client_id = ? ORDER BY created_at DESC LIMIT 16")
     .all(id) as { action: string; detail: string; created_at: string }[];
 
+  const externalContent = usesExternalContent(client.name, client.activity);
   const facebookPending = accounts.find((account) => account.network === "facebook" && account.status === "choix_page");
   const pendingPages = facebookPending?.pending_json
     ? (JSON.parse(facebookPending.pending_json) as { id: string; name: string }[])
@@ -80,20 +92,73 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
     <Shell user={user}>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-semibold">{client.name}</h1>
+          <h1 className="page-title">{client.name}</h1>
           <p className="mt-2 text-sm text-[var(--muted)]">{client.activity}</p>
         </div>
         {user.role !== "client" ? (
-          <form action={toggleClientAutomationAction}>
-            <input type="hidden" name="clientId" value={client.id} />
-            <button className="rounded-full border border-[var(--line)] px-4 py-2 text-sm" type="submit">
-              {client.automation_suspended === 1 ? "Reprendre les automatisations" : "Suspendre les automatisations"}
-            </button>
-          </form>
+          <div className="flex flex-wrap gap-2">
+            {externalContent ? null : (
+              <form action={prepareCampaignAction}>
+                <input type="hidden" name="clientId" value={client.id} />
+                <button className="btn btn-solid" type="submit">
+                  Préparer 90 jours
+                </button>
+              </form>
+            )}
+            <form action={toggleClientAutomationAction}>
+              <input type="hidden" name="clientId" value={client.id} />
+              <button className="btn btn-outline" type="submit">
+                {client.automation_suspended === 1 ? "Reprendre les automatisations" : "Suspendre les automatisations"}
+              </button>
+            </form>
+          </div>
         ) : null}
       </div>
+      {notice ? <p className="notice mb-4">{notice}</p> : null}
 
       <div className="grid gap-4">
+        {user.role !== "client" ? (
+          <Panel title="Actions">
+            {externalContent ? (
+              <p className="mb-4 text-sm text-[var(--muted)]">
+                Le contenu est préparé en dehors de Pubnevo. Aucune stratégie, aucun texte et aucun visuel ne sont rédigés ici.
+              </p>
+            ) : null}
+            <div className="flex flex-wrap gap-2">
+              {externalContent ? null : (
+                <form action={runAgentAction}>
+                  <input type="hidden" name="clientId" value={client.id} />
+                  <input type="hidden" name="agent" value="preparation" />
+                  <SubmitButton tone="solid">Préparer le client</SubmitButton>
+                </form>
+              )}
+              {(externalContent ? ["calendrier", "statistiques"] : ["strategie", "creation", "calendrier", "statistiques"]).map((agent) => (
+                <form key={agent} action={runAgentAction}>
+                  <input type="hidden" name="clientId" value={client.id} />
+                  <input type="hidden" name="agent" value={agent} />
+                  <SubmitButton>
+                    {agent === "strategie"
+                      ? "Écrire la stratégie"
+                      : agent === "creation"
+                        ? "Créer les brouillons"
+                        : agent === "calendrier"
+                          ? "Placer au calendrier"
+                          : "Lire les statistiques"}
+                  </SubmitButton>
+                </form>
+              ))}
+            </div>
+            <p className="mt-3 text-sm text-[var(--muted)]">
+              Le calendrier place les brouillons sans créneau. Les statistiques n&apos;affichent un chiffre que si le réseau est connecté. Aucun bouton n&apos;envoie de publication.
+            </p>
+            {externalContent ? null : (
+              <p className="mt-3 text-sm text-[var(--muted)]">
+                La préparation enchaîne stratégie, création et calendrier. Rien n&apos;est publié sans validation.
+              </p>
+            )}
+          </Panel>
+        ) : null}
+
         <Panel title="Fiche">
           {user.role !== "client" ? (
             <form action={updateClientAction} className="grid gap-3 md:grid-cols-2">
@@ -102,7 +167,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
               <input className="rounded-xl border border-[var(--line)] px-3 py-2" name="activity" defaultValue={client.activity} required />
               <input className="rounded-xl border border-[var(--line)] px-3 py-2 md:col-span-2" name="audience" defaultValue={client.audience} placeholder="Cible" />
               <textarea className="rounded-xl border border-[var(--line)] px-3 py-2 md:col-span-2" name="notes" defaultValue={client.notes} rows={3} />
-              <button className="w-fit rounded-full border border-[var(--line)] px-4 py-2 text-sm" type="submit">
+              <button className="btn btn-outline w-fit" type="submit">
                 Enregistrer la fiche
               </button>
             </form>
@@ -119,7 +184,9 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
             {accounts.map((account) => (
               <li key={account.network} className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
                 <div>
-                  <p className="font-medium">{NETWORK_LABELS[account.network]}</p>
+                  <p className="font-medium">
+                    <NetworkChip network={account.network} />
+                  </p>
                   <p className="text-sm text-[var(--muted)]">
                     {labelStatus(account.status)}
                     {account.display_name ? ` · ${account.display_name}` : ""}
@@ -131,7 +198,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                     <form action={requestConnectionAction}>
                       <input type="hidden" name="clientId" value={client.id} />
                       <input type="hidden" name="network" value={account.network} />
-                      <button className="rounded-full border border-[var(--line)] px-3 py-1 text-sm" type="submit">
+                      <button className="btn btn-outline" type="submit">
                         Connecter
                       </button>
                     </form>
@@ -139,7 +206,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                       <form action={disconnectNetworkAction}>
                         <input type="hidden" name="clientId" value={client.id} />
                         <input type="hidden" name="network" value={account.network} />
-                        <button className="rounded-full border border-[var(--line)] px-3 py-1 text-sm" type="submit">
+                        <button className="btn btn-outline" type="submit">
                           Déconnecter
                         </button>
                       </form>
@@ -159,38 +226,12 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                   </option>
                 ))}
               </select>
-              <button className="rounded-full bg-[var(--accent)] px-3 py-1 text-sm text-white" type="submit">
+              <button className="btn btn-solid" type="submit">
                 Confirmer la Page
               </button>
             </form>
           ) : null}
         </Panel>
-
-        {user.role !== "client" ? (
-          <Panel title="Agents">
-            <div className="flex flex-wrap gap-2">
-              <form action={runAgentAction}>
-                <input type="hidden" name="clientId" value={client.id} />
-                <input type="hidden" name="agent" value="preparation" />
-                <button className="rounded-full bg-[var(--accent)] px-3 py-1 text-sm text-white" type="submit">
-                  Préparer le client
-                </button>
-              </form>
-              {["strategie", "creation", "calendrier", "statistiques"].map((agent) => (
-                <form key={agent} action={runAgentAction}>
-                  <input type="hidden" name="clientId" value={client.id} />
-                  <input type="hidden" name="agent" value={agent} />
-                  <button className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-sm" type="submit">
-                    Lancer {agent === "strategie" ? "la stratégie" : agent === "creation" ? "la création" : agent === "calendrier" ? "le calendrier" : "les statistiques"}
-                  </button>
-                </form>
-              ))}
-            </div>
-            <p className="mt-3 text-sm text-[var(--muted)]">
-              La préparation enchaîne stratégie, création et calendrier. Rien n&apos;est publié sans validation.
-            </p>
-          </Panel>
-        ) : null}
 
         <Panel title="Stratégie">
           {strategy ? (
@@ -210,7 +251,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
             <form action={uploadMediaAction} className="mb-4 flex flex-wrap gap-2">
               <input type="hidden" name="clientId" value={client.id} />
               <input className="text-sm" type="file" name="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" required />
-              <button className="rounded-full border border-[var(--line)] px-3 py-1 text-sm" type="submit">
+              <button className="btn btn-outline" type="submit">
                 Ajouter le fichier
               </button>
             </form>
@@ -250,35 +291,47 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
               ))}
             </select>
             <input className="rounded-xl border border-[var(--line)] px-3 py-2 md:col-span-2" name="mediaUrl" placeholder="URL HTTPS publique du média, exigée par Instagram" />
-            <button className="w-fit rounded-full bg-[var(--accent)] px-4 py-2 text-sm text-white" type="submit">
+            <button className="btn btn-solid w-fit" type="submit">
               Enregistrer le brouillon
             </button>
           </form>
           {contents.length === 0 ? (
             <p className="text-sm text-[var(--muted)]">Aucun contenu.</p>
           ) : (
+            <>
+            <p className="mb-3 text-sm text-[var(--muted)]">{contents.length} contenu(s). Les 8 plus récents sont affichés.</p>
             <ul className="space-y-3 text-sm">
-              {contents.map((content) => (
+              {contents.slice(0, 8).map((content) => (
                 <li key={content.id} className="border-b border-[var(--line)] pb-3">
-                  <p className="font-medium">
-                    {content.title} · {NETWORK_LABELS[content.network as Network] ?? content.network} · {labelStatus(content.status)}
+                  <p className="flex flex-wrap items-center gap-2 font-medium">
+                    <span>{content.title}</span>
+                    <NetworkChip network={content.network} />
+                    <span>{labelStatus(content.status)}</span>
                   </p>
                   <p className="mt-1 whitespace-pre-wrap text-[var(--muted)]">{content.body}</p>
                 </li>
               ))}
             </ul>
+            </>
           )}
         </Panel>
 
         <Panel title="Publications et calendrier">
           {publications.length === 0 ? (
-            <p className="text-sm text-[var(--muted)]">Aucune publication. Lancez l&apos;agent calendrier après des brouillons.</p>
+            <p className="text-sm text-[var(--muted)]">
+              {externalContent
+                ? "Aucune publication. Le contenu déjà préparé peut être enregistré ici, sans envoi automatique."
+                : "Aucune publication. Le bouton Préparer 90 jours crée des brouillons, sans envoi."}
+            </p>
           ) : (
+            <>
+            <p className="mb-3 text-sm text-[var(--muted)]">{publications.length} publication(s). Les 8 prochaines sont affichées. Rien n&apos;est envoyé tant que le statut n&apos;est pas programmé et le réseau connecté.</p>
             <ul className="space-y-3">
-              {publications.map((publication) => (
+              {publications.slice(0, 8).map((publication) => (
                 <li key={publication.id} className="border-b border-[var(--line)] pb-3 text-sm">
-                  <p className="font-medium">
-                    {publication.title} · {NETWORK_LABELS[publication.network as Network] ?? publication.network}
+                  <p className="flex flex-wrap items-center gap-2 font-medium">
+                    <span>{publication.title}</span>
+                    <NetworkChip network={publication.network} />
                   </p>
                   <p className="text-[var(--muted)]">
                     {labelStatus(publication.status)} · {publication.scheduled_at ?? "sans créneau"}
@@ -289,7 +342,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                     {publication.status === "brouillon" || publication.status === "refuse" || publication.status === "echec" ? (
                       <form action={submitPublicationAction}>
                         <input type="hidden" name="publicationId" value={publication.id} />
-                        <button className="rounded-full border border-[var(--line)] px-3 py-1" type="submit">
+                        <button className="btn btn-outline" type="submit">
                           Soumettre
                         </button>
                       </form>
@@ -297,7 +350,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                     {publication.status === "valide" && user.role !== "client" ? (
                       <form action={schedulePublicationAction}>
                         <input type="hidden" name="publicationId" value={publication.id} />
-                        <button className="rounded-full border border-[var(--line)] px-3 py-1" type="submit">
+                        <button className="btn btn-key" type="submit">
                           Programmer
                         </button>
                       </form>
@@ -306,6 +359,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                 </li>
               ))}
             </ul>
+            </>
           )}
         </Panel>
 

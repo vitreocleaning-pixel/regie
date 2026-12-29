@@ -17,6 +17,24 @@ export function mediaPath(clientId: string, storedName: string) {
   return path.join(mediaRoot, clientId, storedName);
 }
 
+export function saveLocalBuffer(clientId: string, originalName: string, mime: string, bytes: Buffer) {
+  if (!ALLOWED.has(mime)) throw new Error("Format de visuel refusé.");
+  if (bytes.length <= 0 || bytes.length > MAX_BYTES) throw new Error("Visuel vide ou trop lourd.");
+  const id = newId();
+  const extension = path.extname(originalName).slice(0, 8) || ".bin";
+  const storedName = `${id}${extension}`;
+  const folder = path.join(mediaRoot, clientId);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(mediaPath(clientId, storedName), bytes);
+  getDb()
+    .prepare(
+      `INSERT INTO media_files (id, client_id, original_name, stored_name, mime, size, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(id, clientId, originalName.slice(0, 180), storedName, mime, bytes.length, nowIso());
+  return id;
+}
+
 export async function saveMedia(clientId: string, file: File) {
   if (!ALLOWED.has(file.type)) {
     throw new Error("Format refusé. Utilisez JPEG, PNG, WEBP, MP4, MOV ou WEBM.");

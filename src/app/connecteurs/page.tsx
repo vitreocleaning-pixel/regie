@@ -1,9 +1,10 @@
 import { saveConnectorAction } from "@/app/actions";
+import { NetworkChip } from "@/components/network-chip";
 import { Panel, Shell } from "@/components/shell";
 import { requireUser } from "@/lib/auth";
 import { configuredNetworks, redirectUri } from "@/lib/connectors";
 import { getOrCreateJobKey } from "@/lib/jobs";
-import { NETWORK_FACTS, NETWORK_LABELS } from "@/lib/networks";
+import { NETWORK_FACTS } from "@/lib/networks";
 import { NETWORKS } from "@/lib/types";
 
 export default async function ConnectorsPage() {
@@ -13,7 +14,7 @@ export default async function ConnectorsPage() {
 
   return (
     <Shell user={user}>
-      <h1 className="mb-6 text-3xl font-semibold">Connecteurs</h1>
+      <h1 className="page-title mb-6">Connecteurs</h1>
       <p className="mb-4 text-sm">
         Le parcours complet est sur la page Mise en service. Ici, vous enregistrez seulement les applications
         développeur. Aucun mot de passe de réseau n&apos;est demandé.
@@ -26,7 +27,9 @@ export default async function ConnectorsPage() {
         <ul className="space-y-4">
           {NETWORKS.map((network) => (
             <li key={network} className="border-b border-[var(--line)] pb-3">
-              <p className="font-medium">{NETWORK_LABELS[network]}</p>
+              <p className="font-medium">
+                <NetworkChip network={network} />
+              </p>
               <p className="text-sm">{NETWORK_FACTS[network].cost}</p>
               <p className="text-sm text-[var(--muted)]">{NETWORK_FACTS[network].gate}</p>
               <p className="text-sm">
@@ -46,13 +49,12 @@ export default async function ConnectorsPage() {
             <form action={saveConnectorAction} className="grid gap-3 md:grid-cols-2">
               <select className="rounded-xl border border-[var(--line)] px-3 py-2" name="network" defaultValue="facebook">
                 <option value="facebook">Facebook / Instagram</option>
-                <option value="youtube">YouTube</option>
                 <option value="linkedin">LinkedIn</option>
                 <option value="tiktok">TikTok</option>
               </select>
               <input className="rounded-xl border border-[var(--line)] px-3 py-2" name="appId" placeholder="Identifiant d'application" required />
               <input className="rounded-xl border border-[var(--line)] px-3 py-2 md:col-span-2" name="secret" type="password" placeholder="Secret d'application" required />
-              <button className="w-fit rounded-full bg-[var(--accent)] px-4 py-2 text-sm text-white" type="submit">
+              <button className="btn btn-solid w-fit" type="submit">
                 Enregistrer
               </button>
             </form>

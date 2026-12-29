@@ -15,7 +15,7 @@ export default async function TeamPage() {
 
   return (
     <Shell user={user}>
-      <h1 className="mb-6 text-3xl font-semibold">Équipe</h1>
+      <h1 className="page-title mb-6">Équipe</h1>
       <Panel title="Comptes">
         <ul className="space-y-2 text-sm">
           {users.map((row) => (
@@ -30,7 +30,7 @@ export default async function TeamPage() {
           <Panel title="Créer un accès">
             <form action={createTeamUserAction} className="grid gap-3 md:grid-cols-2">
               <input className="rounded-xl border border-[var(--line)] px-3 py-2" name="email" type="email" placeholder="E-mail" required />
-              <input className="rounded-xl border border-[var(--line)] px-3 py-2" name="password" type="password" placeholder="Mot de passe Régie, 10 caractères minimum" required minLength={10} />
+              <input className="rounded-xl border border-[var(--line)] px-3 py-2" name="password" type="password" placeholder="Mot de passe Pubnevo, 10 caractères minimum" required minLength={10} />
               <select className="rounded-xl border border-[var(--line)] px-3 py-2" name="role" defaultValue="operator">
                 <option value="operator">Opérateur</option>
                 <option value="client">Client</option>
@@ -43,7 +43,7 @@ export default async function TeamPage() {
                   </option>
                 ))}
               </select>
-              <button className="w-fit rounded-full bg-[var(--accent)] px-4 py-2 text-sm text-white" type="submit">
+              <button className="btn btn-solid w-fit" type="submit">
                 Créer le compte
               </button>
             </form>
