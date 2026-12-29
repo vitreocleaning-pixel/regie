@@ -1,12 +1,17 @@
-import { decidePublicationAction } from "@/app/actions";
+import { decidePublicationAction, scheduleWeekAction, submitWeekAction, validateWeekAction } from "@/app/actions";
+import { NetworkChip } from "@/components/network-chip";
 import { Panel, Shell } from "@/components/shell";
+import { SubmitButton } from "@/components/submit-button";
 import { requireUser, visibleClientFilter } from "@/lib/auth";
 import { getDb } from "@/lib/db";
-import { NETWORK_LABELS } from "@/lib/networks";
-import type { Network } from "@/lib/types";
 
-export default async function ValidationsPage() {
+export default async function ValidationsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ avis?: string }>;
+}) {
   const user = await requireUser();
+  const notice = (await searchParams).avis;
   const scope = visibleClientFilter(user);
   const rows = getDb()
     .prepare(
@@ -28,7 +33,28 @@ export default async function ValidationsPage() {
 
   return (
     <Shell user={user}>
-      <h1 className="mb-6 text-3xl font-semibold">Validations</h1>
+      <h1 className="page-title mb-6">Validations</h1>
+      {notice ? <p className="notice mb-4">{notice}</p> : null}
+      {user.role !== "client" ? (
+        <Panel title="Les 7 prochains jours">
+          <p className="mb-4 text-sm text-[var(--muted)]">
+            Ces boutons traitent seulement les publications déjà datées. Valider n&apos;envoie rien. Programmer autorise
+            l&apos;envoi à l&apos;heure prévue, si le réseau est vraiment connecté.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <form action={submitWeekAction}>
+              <SubmitButton>Soumettre les brouillons</SubmitButton>
+            </form>
+            <form action={validateWeekAction}>
+              <SubmitButton tone="key">Valider la semaine</SubmitButton>
+            </form>
+            <form action={scheduleWeekAction}>
+              <SubmitButton tone="key">Programmer les validées</SubmitButton>
+            </form>
+          </div>
+        </Panel>
+      ) : null}
+      <div className="mt-4">
       <Panel title={`${rows.length} publication(s) en attente`}>
         {rows.length === 0 ? (
           <p className="text-sm text-[var(--muted)]">Rien à valider.</p>
@@ -36,8 +62,9 @@ export default async function ValidationsPage() {
           <ul className="space-y-5">
             {rows.map((row) => (
               <li key={row.id} className="border-b border-[var(--line)] pb-4">
-                <p className="font-medium">
-                  {row.name} · {NETWORK_LABELS[row.network as Network] ?? row.network}
+                <p className="flex flex-wrap items-center gap-2 font-medium">
+                  <span>{row.name}</span>
+                  <NetworkChip network={row.network} />
                 </p>
                 <p className="mt-1 text-sm">{row.title}</p>
                 <p className="mt-2 whitespace-pre-wrap text-sm text-[var(--muted)]">{row.body}</p>
@@ -45,10 +72,10 @@ export default async function ValidationsPage() {
                   <form action={decidePublicationAction} className="mt-3 flex flex-wrap gap-2">
                     <input type="hidden" name="publicationId" value={row.id} />
                     <input className="rounded-xl border border-[var(--line)] px-3 py-1 text-sm" name="comment" placeholder="Commentaire" />
-                    <button className="rounded-full bg-[var(--accent)] px-3 py-1 text-sm text-white" name="decision" value="valide" type="submit">
+                    <button className="btn btn-key" name="decision" value="valide" type="submit">
                       Valider
                     </button>
-                    <button className="rounded-full border border-[var(--line)] px-3 py-1 text-sm" name="decision" value="refuse" type="submit">
+                    <button className="btn btn-outline" name="decision" value="refuse" type="submit">
                       Refuser
                     </button>
                   </form>
@@ -58,6 +85,7 @@ export default async function ValidationsPage() {
           </ul>
         )}
       </Panel>
+      </div>
     </Shell>
   );
 }

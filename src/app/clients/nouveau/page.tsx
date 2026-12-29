@@ -6,7 +6,7 @@ export default async function NewClientPage() {
   const user = await requireUser();
   return (
     <Shell user={user}>
-      <h1 className="mb-6 text-3xl font-semibold">Nouveau client</h1>
+      <h1 className="page-title mb-6">Nouveau client</h1>
       <Panel title="Espace client">
         <form action={createClientAction} className="grid gap-4">
           <label className="text-sm">
@@ -25,7 +25,7 @@ export default async function NewClientPage() {
             Notes
             <textarea className="mt-1 w-full rounded-xl border border-[var(--line)] px-3 py-2" name="notes" rows={4} />
           </label>
-          <button className="w-fit rounded-full bg-[var(--accent)] px-4 py-2 text-white" type="submit">
+          <button className="btn btn-solid w-fit" type="submit">
             Créer l&apos;espace
           </button>
         </form>

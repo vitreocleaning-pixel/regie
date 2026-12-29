@@ -17,7 +17,7 @@ export default async function AgentsPage() {
 
   return (
     <Shell user={user}>
-      <h1 className="mb-6 text-3xl font-semibold">Agents</h1>
+      <h1 className="page-title mb-6">Agents</h1>
       <Panel title="Rôle réel">
         <ul className="space-y-2 text-sm">
           <li>Stratégie : appelle Ollama, de préférence qwen2.5:1.5b, et enregistre le texte obtenu.</li>

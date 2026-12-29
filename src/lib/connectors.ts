@@ -110,10 +110,21 @@ function storeTokens(clientId: string, network: Network, tokens: TokenBundle, ex
     );
 }
 
-export function readAccessToken(clientId: string, network: Network) {
+type StoredToken = {
+  status: string;
+  externalId: string;
+  displayName: string;
+  token: string;
+  pendingJson: string;
+  expiresAt: string | null;
+  refreshToken: string | null;
+};
+
+function readStoredToken(clientId: string, network: Network): StoredToken | null {
   const row = getDb()
     .prepare(
-      `SELECT status, external_id, display_name, token_ciphertext, token_iv, token_tag, pending_json
+      `SELECT status, external_id, display_name, token_ciphertext, token_iv, token_tag, pending_json,
+              token_expires_at, refresh_ciphertext, refresh_iv, refresh_tag
        FROM social_accounts WHERE client_id = ? AND network = ?`,
     )
     .get(clientId, network) as
@@ -125,6 +136,10 @@ export function readAccessToken(clientId: string, network: Network) {
         token_iv: string | null;
         token_tag: string | null;
         pending_json: string;
+        token_expires_at: string | null;
+        refresh_ciphertext: string | null;
+        refresh_iv: string | null;
+        refresh_tag: string | null;
       }
     | undefined;
   if (!row?.token_ciphertext || !row.token_iv || !row.token_tag) return null;
@@ -134,6 +149,123 @@ export function readAccessToken(clientId: string, network: Network) {
     displayName: row.display_name,
     token: decryptSecret(row.token_ciphertext, row.token_iv, row.token_tag),
     pendingJson: row.pending_json,
+    expiresAt: row.token_expires_at,
+    refreshToken:
+      row.refresh_ciphertext && row.refresh_iv && row.refresh_tag
+        ? decryptSecret(row.refresh_ciphertext, row.refresh_iv, row.refresh_tag)
+        : null,
+  };
+}
+
+export function readAccessToken(clientId: string, network: Network) {
+  const row = readStoredToken(clientId, network);
+  if (!row) return null;
+  return {
+    status: row.status,
+    externalId: row.externalId,
+    displayName: row.displayName,
+    token: row.token,
+    pendingJson: row.pendingJson,
+  };
+}
+
+function writeRefreshedToken(clientId: string, network: Network, tokens: TokenBundle) {
+  const access = encryptSecret(tokens.accessToken);
+  const refresh = tokens.refreshToken ? encryptSecret(tokens.refreshToken) : null;
+  getDb()
+    .prepare(
+      `UPDATE social_accounts SET
+         token_ciphertext = ?, token_iv = ?, token_tag = ?,
+         refresh_ciphertext = COALESCE(?, refresh_ciphertext),
+         refresh_iv = COALESCE(?, refresh_iv),
+         refresh_tag = COALESCE(?, refresh_tag),
+         token_expires_at = ?, updated_at = ?
+       WHERE client_id = ? AND network = ?`,
+    )
+    .run(
+      access.ciphertext,
+      access.iv,
+      access.tag,
+      refresh?.ciphertext ?? null,
+      refresh?.iv ?? null,
+      refresh?.tag ?? null,
+      tokens.expiresAt ?? null,
+      nowIso(),
+      clientId,
+      network,
+    );
+}
+
+async function refreshRemoteToken(network: Network, refreshToken: string): Promise<TokenBundle> {
+  const app = getConnectorApp(network);
+  if (!app) throw new Error("Application développeur absente. Le jeton n'a pas été renouvelé.");
+  if (network !== "tiktok") throw new Error("Ce réseau ne renouvelle pas son jeton par ce parcours.");
+  const response = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_key: app.appId,
+      client_secret: app.secret,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }),
+  });
+  const payload = await readJson(response);
+  if (!response.ok || typeof payload.access_token !== "string") {
+    throw new Error(errorText(payload, "TikTok a refusé le renouvellement du jeton."));
+  }
+  return {
+    accessToken: payload.access_token,
+    refreshToken: typeof payload.refresh_token === "string" ? payload.refresh_token : refreshToken,
+    expiresAt:
+      typeof payload.expires_in === "number"
+        ? new Date(Date.now() + payload.expires_in * 1000).toISOString()
+        : undefined,
+  };
+}
+
+export async function ensureFreshAccessToken(clientId: string, network: Network) {
+  const row = readStoredToken(clientId, network);
+  if (!row) return null;
+  const expiry = row.expiresAt ? Date.parse(row.expiresAt) : Number.NaN;
+  const due = Number.isFinite(expiry) && expiry - Date.now() < 5 * 60 * 1000;
+  if (network === "tiktok" && row.refreshToken && due) {
+    const next = await refreshRemoteToken(network, row.refreshToken);
+    writeRefreshedToken(clientId, network, next);
+    return { ...row, token: next.accessToken, expiresAt: next.expiresAt ?? row.expiresAt };
+  }
+  return row;
+}
+
+export async function extendFacebookUserToken(tokens: TokenBundle) {
+  const app = getConnectorApp("facebook");
+  if (!app) return tokens;
+  const params = new URLSearchParams({
+    grant_type: "fb_exchange_token",
+    client_id: app.appId,
+    client_secret: app.secret,
+    fb_exchange_token: tokens.accessToken,
+  });
+  const response = await fetch(`${GRAPH}/oauth/access_token?${params.toString()}`);
+  const payload = await readJson(response);
+  if (!response.ok || typeof payload.access_token !== "string") return tokens;
+  return {
+    accessToken: payload.access_token,
+    expiresAt:
+      typeof payload.expires_in === "number"
+        ? new Date(Date.now() + payload.expires_in * 1000).toISOString()
+        : tokens.expiresAt,
+  } satisfies TokenBundle;
+}
+
+export function httpsReadiness() {
+  const base = appBaseUrl();
+  const secure = base.startsWith("https://");
+  return {
+    base,
+    secure,
+    facebookRedirect: redirectUri("facebook"),
+    tiktokRedirect: redirectUri("tiktok"),
   };
 }
 
@@ -152,7 +284,7 @@ export function clearConnection(clientId: string, network: Network, reason: stri
 
 export function connectionBlockReason(network: Network) {
   if (network === "tiktok" && !appBaseUrl().startsWith("https://")) {
-    return "TikTok exige une URI de redirection HTTPS. Régie tourne encore en HTTP local. Aucune connexion n'a été tentée.";
+    return "TikTok exige une URI de redirection HTTPS. Pubnevo tourne encore en HTTP local. Aucune connexion n'a été tentée.";
   }
   if (!getConnectorApp(network)) {
     return "Aucune application développeur n'est enregistrée pour ce réseau. Aucun mot de passe de réseau n'est demandé.";
@@ -182,19 +314,6 @@ export function authorizationUrl(network: Network, state: string) {
       scope,
     });
     return `https://www.facebook.com/v27.0/dialog/oauth?${params.toString()}`;
-  }
-  if (network === "youtube") {
-    const params = new URLSearchParams({
-      client_id: app.appId,
-      redirect_uri: redirect,
-      response_type: "code",
-      access_type: "offline",
-      prompt: "consent",
-      include_granted_scopes: "true",
-      state,
-      scope: "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
-    });
-    return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
   if (network === "linkedin") {
     const params = new URLSearchParams({
@@ -258,32 +377,6 @@ async function exchangeCode(network: Network, code: string) {
         typeof payload.expires_in === "number"
           ? new Date(Date.now() + payload.expires_in * 1000).toISOString()
           : undefined,
-    } satisfies TokenBundle;
-  }
-  if (network === "youtube") {
-    const response = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        code,
-        client_id: app.appId,
-        client_secret: app.secret,
-        redirect_uri: redirectUri("youtube"),
-        grant_type: "authorization_code",
-      }),
-    });
-    const payload = await readJson(response);
-    if (!response.ok || typeof payload.access_token !== "string") {
-      throw new Error(errorText(payload, "Échange du code Google refusé."));
-    }
-    return {
-      accessToken: payload.access_token,
-      refreshToken: typeof payload.refresh_token === "string" ? payload.refresh_token : undefined,
-      expiresAt:
-        typeof payload.expires_in === "number"
-          ? new Date(Date.now() + payload.expires_in * 1000).toISOString()
-          : undefined,
-      scopes: typeof payload.scope === "string" ? payload.scope : undefined,
     } satisfies TokenBundle;
   }
   if (network === "linkedin") {
@@ -394,7 +487,9 @@ export async function finishFacebookPage(clientId: string, pageId: string) {
 }
 
 export async function completeOAuth(network: Network, clientId: string, code: string) {
-  const tokens = await exchangeCode(network, code);
+  const exchanged = await exchangeCode(network, code);
+  const tokens =
+    network === "facebook" || network === "instagram" ? await extendFacebookUserToken(exchanged) : exchanged;
   if (network === "facebook" || network === "instagram") {
     const pages = await loadFacebookPages(tokens.accessToken);
     if (pages.length === 0) {
@@ -424,23 +519,6 @@ export async function completeOAuth(network: Network, clientId: string, code: st
         lastError: "Plusieurs Pages sont disponibles. Choisissez celle de ce client.",
       },
     );
-    return;
-  }
-  if (network === "youtube") {
-    const response = await fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", {
-      headers: { Authorization: `Bearer ${tokens.accessToken}` },
-    });
-    const payload = await readJson(response);
-    const items = Array.isArray(payload.items) ? payload.items : [];
-    const channel = items[0] as { id?: string; snippet?: { title?: string } } | undefined;
-    if (!response.ok || !channel?.id) {
-      throw new Error(errorText(payload, "Aucune chaîne YouTube n'a été confirmée."));
-    }
-    storeTokens(clientId, "youtube", tokens, {
-      status: "connecte",
-      displayName: channel.snippet?.title || channel.id,
-      externalId: channel.id,
-    });
     return;
   }
   if (network === "linkedin") {
