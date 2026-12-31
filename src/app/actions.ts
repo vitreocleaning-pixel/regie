@@ -44,6 +44,16 @@ function refreshClient(clientId: string) {
   revalidatePath("/mise-en-service");
 }
 
+function clientNoticePath(clientId: string, notice: string) {
+  return `/clients/${clientId}?avis=${encodeURIComponent(notice)}`;
+}
+
+function safeReturnPath(value: string) {
+  if (value === "/") return "/";
+  if (/^\/clients\/[0-9a-f-]{36}$/i.test(value)) return value;
+  return null;
+}
+
 export async function setupAction(form: FormData) {
   const email = text(form, "email");
   const password = text(form, "password");
@@ -218,6 +228,7 @@ export async function createContentAction(form: FormData) {
   ).run(newId(), clientId, contentId, network, scheduledAt, stamp, stamp);
   writeAudit({ actorId: user.id, clientId, action: "contenu.cree", detail: title });
   refreshClient(clientId);
+  redirect(clientNoticePath(clientId, "Brouillon enregistré. Soumettez-le dans Publications et calendrier."));
 }
 
 export async function uploadMediaAction(form: FormData) {
@@ -249,6 +260,7 @@ export async function submitPublicationAction(form: FormData) {
     detail: `Publication ${publicationId} envoyée en validation.`,
   });
   refreshClient(publication.client_id);
+  redirect(clientNoticePath(publication.client_id, "Publication envoyée en validation. Validez-la ici, sans changer de menu."));
 }
 
 export async function decidePublicationAction(form: FormData) {
@@ -291,6 +303,14 @@ export async function decidePublicationAction(form: FormData) {
     detail: `Publication ${publicationId}.`,
   });
   refreshClient(publication.client_id);
+  redirect(
+    clientNoticePath(
+      publication.client_id,
+      decision === "valide"
+        ? "Publication validée. Le média est sur Cloudinary si un fichier était joint. Programmez-la ici. Rien n'est encore parti sur le réseau."
+        : "Publication refusée. Vous pouvez la corriger puis la soumettre à nouveau.",
+    ),
+  );
 }
 
 export async function schedulePublicationAction(form: FormData) {
@@ -319,6 +339,12 @@ export async function schedulePublicationAction(form: FormData) {
     detail: `Publication ${publicationId} programmée. Aucun envoi immédiat.`,
   });
   refreshClient(publication.client_id);
+  redirect(
+    clientNoticePath(
+      publication.client_id,
+      "Publication programmée. Si le créneau est atteint, cliquez Publier maintenant sur cette même fiche.",
+    ),
+  );
 }
 
 export async function prepareCampaignAction(form: FormData) {
@@ -414,17 +440,23 @@ export async function runAgentAction(form: FormData) {
   redirect(`/clients/${clientId}?avis=${encodeURIComponent(notice)}`);
 }
 
-export async function processQueueAction() {
+export async function processQueueAction(formData: FormData) {
   const user = await requireUser();
   if (!isTeam(user)) throw new Error("Action réservée à l'équipe.");
   const result = await processDuePublications(user.id);
   revalidatePath("/");
   revalidatePath("/calendrier");
   revalidatePath("/journal");
+  revalidatePath("/clients");
   const notice =
     "reason" in result && result.reason
       ? result.reason
       : `File traitée. ${result.published} publiée(s), ${result.blocked} bloquée(s), ${result.failed} échec(s). Aucun chiffre n'a été inventé.`;
+  const returnTo = safeReturnPath(text(formData, "returnTo"));
+  if (returnTo && returnTo !== "/") {
+    revalidatePath(returnTo);
+    redirect(`${returnTo}?avis=${encodeURIComponent(notice)}`);
+  }
   redirect(`/?avis=${encodeURIComponent(notice)}`);
 }
 
