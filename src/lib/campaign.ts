@@ -75,7 +75,7 @@ function copyFor(network: Network, name: string, pillar: Pillar, when: Date) {
 }
 
 function stillFor(clientId: string, pillar: Pillar) {
-  const folder = mkdtempSync(path.join(tmpdir(), "regie-still-"));
+  const folder = mkdtempSync(path.join(tmpdir(), "pubnevo-still-"));
   const image = path.join(folder, `${pillar.key}.png`);
   const safe = pillar.title.replace(/[\\:'%]/g, " ");
   const draw = `drawtext=font='Segoe UI':text='${safe}':fontsize=64:fontcolor=0xF4F1EA:x=(w-text_w)/2:y=(h-text_h)/2`;

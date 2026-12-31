@@ -1,9 +1,10 @@
-import { readFileSync } from "node:fs";
 import { writeAudit } from "./audit";
+import { deleteCloudinaryAfterPublish, deleteMediaFromCloudinary } from "./cloudinary";
 import { ensureFreshAccessToken, readAccessToken } from "./connectors";
 import { getDb, nowIso } from "./db";
 import { errorText, readJson } from "./http";
 import { getMedia, mediaPath } from "./media";
+import { readFileSync } from "node:fs";
 
 const GRAPH = "https://graph.facebook.com/v27.0";
 
@@ -23,10 +24,21 @@ type ContentRow = {
   hashtags: string;
   media_id: string | null;
   media_url: string;
+  instagram_format: string;
 };
 
 function messageOf(content: ContentRow) {
   return [content.body, content.hashtags].filter(Boolean).join("\n\n");
+}
+
+function hostedUrl(content: ContentRow) {
+  if (content.media_url.startsWith("https://")) return content.media_url;
+  if (!content.media_id) return "";
+  const media = getMedia(content.media_id);
+  if (media?.cloudinary_url.startsWith("https://") && !media.cloudinary_deleted_at) {
+    return media.cloudinary_url;
+  }
+  return "";
 }
 
 async function publishFacebook(clientId: string, content: ContentRow) {
@@ -34,22 +46,46 @@ async function publishFacebook(clientId: string, content: ContentRow) {
   if (!account || account.status !== "connecte" || !account.externalId) {
     return { ok: false as const, error: "Compte Facebook non connecté. Aucun envoi n'a été tenté." };
   }
-  if (content.media_id) {
-    const media = getMedia(content.media_id);
-    if (media?.mime.startsWith("image/")) {
-      const bytes = readFileSync(mediaPath(media.client_id, media.stored_name));
-      const body = new FormData();
-      body.set("caption", messageOf(content));
-      body.set("access_token", account.token);
-      body.set("source", new Blob([new Uint8Array(bytes)], { type: media.mime }), media.original_name);
-      const photo = await fetch(`${GRAPH}/${account.externalId}/photos`, { method: "POST", body });
-      const posted = await readJson(photo);
-      const externalId = typeof posted.post_id === "string" ? posted.post_id : posted.id;
-      if (!photo.ok || typeof externalId !== "string") {
-        return { ok: false as const, error: errorText(posted, "Meta a refusé la photo Facebook.") };
-      }
-      return { ok: true as const, externalId };
+  const media = content.media_id ? getMedia(content.media_id) : undefined;
+  const mediaUrl = hostedUrl(content);
+  if (content.media_id && !mediaUrl) {
+    return {
+      ok: false as const,
+      error: "Le média n'a pas d'URL HTTPS Cloudinary. Validez à nouveau après configuration de Cloudinary. Aucun envoi n'a été tenté.",
+    };
+  }
+  if (media?.mime.startsWith("image/") && mediaUrl) {
+    const photo = await fetch(`${GRAPH}/${account.externalId}/photos`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        url: mediaUrl,
+        caption: messageOf(content),
+        access_token: account.token,
+      }),
+    });
+    const posted = await readJson(photo);
+    const externalId = typeof posted.post_id === "string" ? posted.post_id : posted.id;
+    if (!photo.ok || typeof externalId !== "string") {
+      return { ok: false as const, error: errorText(posted, "Meta a refusé la photo Facebook.") };
     }
+    return { ok: true as const, externalId };
+  }
+  if (media?.mime.startsWith("video/") && mediaUrl) {
+    const video = await fetch(`${GRAPH}/${account.externalId}/videos`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        file_url: mediaUrl,
+        description: messageOf(content),
+        access_token: account.token,
+      }),
+    });
+    const posted = await readJson(video);
+    if (!video.ok || typeof posted.id !== "string") {
+      return { ok: false as const, error: errorText(posted, "Meta a refusé la vidéo Facebook.") };
+    }
+    return { ok: true as const, externalId: posted.id };
   }
   const response = await fetch(`${GRAPH}/${account.externalId}/feed`, {
     method: "POST",
@@ -66,30 +102,92 @@ async function publishFacebook(clientId: string, content: ContentRow) {
   return { ok: true as const, externalId: payload.id };
 }
 
+function instagramFormat(content: ContentRow, mediaUrl: string) {
+  if (content.instagram_format === "story" || content.instagram_format === "reel" || content.instagram_format === "photo") {
+    return content.instagram_format;
+  }
+  return /\.(mp4|mov|webm)(\?|$)/i.test(mediaUrl) ? "reel" : "photo";
+}
+
+async function waitForInstagramContainer(containerId: string, token: string) {
+  for (let attempt = 0; attempt < 18; attempt += 1) {
+    const response = await fetch(
+      `${GRAPH}/${containerId}?fields=status_code&access_token=${encodeURIComponent(token)}`,
+    );
+    const payload = await readJson(response);
+    const status = typeof payload.status_code === "string" ? payload.status_code : "";
+    if (status === "FINISHED" || status === "PUBLISHED") return { ok: true as const };
+    if (status === "ERROR" || status === "EXPIRED") {
+      return { ok: false as const, error: `Le conteneur Instagram est ${status}. Aucune publication n'a été confirmée.` };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+  }
+  return { ok: false as const, error: "Instagram n'a pas terminé le traitement du média à temps. Aucun identifiant de publication n'a été reçu." };
+}
+
 async function publishInstagram(clientId: string, content: ContentRow) {
   const account = readAccessToken(clientId, "instagram");
   if (!account || account.status !== "connecte" || !account.externalId) {
     return { ok: false as const, error: "Compte Instagram non connecté. Aucun envoi n'a été tenté." };
   }
-  if (!content.media_url.startsWith("https://")) {
+  const mediaUrl = hostedUrl(content);
+  if (!mediaUrl.startsWith("https://")) {
     return {
       ok: false as const,
       error: "Instagram exige une URL HTTPS publique du média. Le fichier local n'est pas accessible par Meta. Aucun envoi n'a été tenté.",
     };
   }
-  const isVideo = /\.(mp4|mov|webm)(\?|$)/i.test(content.media_url);
+  const limitResponse = await fetch(
+    `${GRAPH}/${account.externalId}/content_publishing_limit?fields=quota_usage,config&access_token=${encodeURIComponent(account.token)}`,
+  );
+  const limitPayload = await readJson(limitResponse);
+  const usageRows = Array.isArray(limitPayload.data) ? (limitPayload.data as { quota_usage?: number; config?: { quota_total?: number } }[]) : [];
+  const quotaUsage = usageRows[0]?.quota_usage;
+  const quotaTotal = usageRows[0]?.config?.quota_total;
+  if (typeof quotaUsage === "number" && typeof quotaTotal === "number" && quotaUsage >= quotaTotal) {
+    return {
+      ok: false as const,
+      error: `Limite Instagram atteinte : ${quotaUsage}/${quotaTotal} publications API sur 24 h. Aucun envoi n'a été tenté.`,
+    };
+  }
+  const format = instagramFormat(content, mediaUrl);
+  const media = content.media_id ? getMedia(content.media_id) : undefined;
+  const isVideo = Boolean(media?.mime.startsWith("video/") || /\.(mp4|mov|webm)(\?|$)/i.test(mediaUrl));
+  if (format === "photo" && isVideo) {
+    return { ok: false as const, error: "Une photo Instagram exige une image. Aucun envoi n'a été tenté." };
+  }
+  if (format === "reel" && !isVideo) {
+    return { ok: false as const, error: "Un Reel Instagram exige une vidéo. Aucun envoi n'a été tenté." };
+  }
+  if (format === "photo" && media && media.mime !== "image/jpeg") {
+    return { ok: false as const, error: "Instagram n'accepte que le JPEG pour une photo. Aucun envoi n'a été tenté." };
+  }
+  const body: Record<string, string> = {
+    access_token: account.token,
+    caption: format === "story" ? "" : messageOf(content),
+  };
+  if (format === "story") {
+    body.media_type = "STORIES";
+    if (isVideo) body.video_url = mediaUrl;
+    else body.image_url = mediaUrl;
+  } else if (format === "reel") {
+    body.media_type = "REELS";
+    body.video_url = mediaUrl;
+  } else {
+    body.image_url = mediaUrl;
+  }
   const create = await fetch(`${GRAPH}/${account.externalId}/media`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      access_token: account.token,
-      caption: messageOf(content),
-      ...(isVideo ? { media_type: "REELS", video_url: content.media_url } : { image_url: content.media_url }),
-    }),
+    body: JSON.stringify(body),
   });
   const created = await readJson(create);
   if (!create.ok || typeof created.id !== "string") {
     return { ok: false as const, error: errorText(created, "Création du conteneur Instagram refusée.") };
+  }
+  if (isVideo || format === "reel" || format === "story") {
+    const ready = await waitForInstagramContainer(created.id, account.token);
+    if (!ready.ok) return ready;
   }
   const publish = await fetch(`${GRAPH}/${account.externalId}/media_publish`, {
     method: "POST",
@@ -212,6 +310,28 @@ async function attemptPublish(clientId: string, network: string, content: Conten
   return { ok: false as const, error: "Réseau inconnu. Aucun envoi n'a été tenté." };
 }
 
+async function cleanupCloudinary(content: ContentRow, actorId: string | null, clientId: string, publicationId: string) {
+  if (!content.media_id || !deleteCloudinaryAfterPublish()) return;
+  try {
+    const result = await deleteMediaFromCloudinary(content.media_id);
+    if (result.deleted) {
+      writeAudit({
+        actorId,
+        clientId,
+        action: "cloudinary.supprime",
+        detail: `Média de la publication ${publicationId} retiré de Cloudinary après confirmation de l'API.`,
+      });
+    }
+  } catch (error) {
+    writeAudit({
+      actorId,
+      clientId,
+      action: "cloudinary.suppression.echec",
+      detail: error instanceof Error ? error.message : "Suppression Cloudinary refusée.",
+    });
+  }
+}
+
 export async function processDuePublications(actorId: string | null) {
   const db = getDb();
   const paused = db.prepare("SELECT value FROM settings WHERE key = ?").get("automations_paused") as { value: string };
@@ -248,7 +368,7 @@ export async function processDuePublications(actorId: string | null) {
     }
 
     const content = db
-      .prepare("SELECT title, body, hashtags, media_id, media_url FROM contents WHERE id = ?")
+      .prepare("SELECT title, body, hashtags, media_id, media_url, instagram_format FROM contents WHERE id = ?")
       .get(item.content_id) as ContentRow | undefined;
     if (!content) {
       failed += 1;
@@ -272,6 +392,7 @@ export async function processDuePublications(actorId: string | null) {
         action: "publication.publiee",
         detail: `Publication ${item.id} confirmée par l'API : ${result.externalId}.`,
       });
+      await cleanupCloudinary(content, actorId, item.client_id, item.id);
     } else {
       failed += 1;
       db.prepare("UPDATE publications SET status = 'echec', last_error = ?, updated_at = ? WHERE id = ?").run(

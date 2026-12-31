@@ -1,6 +1,7 @@
 import { writeAudit } from "./audit";
 import type { SessionUser } from "./types";
 import { visibleClientFilter } from "./auth";
+import { cloudinaryConfigured, ensurePublicationMediaHosted } from "./cloudinary";
 import { getDb, newId, nowIso } from "./db";
 
 function windowBounds() {
@@ -38,31 +39,48 @@ export function submitNextWeek(user: SessionUser) {
   return result.changes;
 }
 
-export function validateNextWeek(user: SessionUser) {
+export async function validateNextWeek(user: SessionUser) {
   const bounds = windowBounds();
   const scope = clientClause(user);
   const rows = getDb()
     .prepare(
-      `SELECT id, client_id FROM publications
-       WHERE status = 'en_validation' AND scheduled_at >= ? AND scheduled_at < ? AND ${scope.sql}`,
+      `SELECT publications.id, publications.client_id, contents.media_id
+       FROM publications
+       JOIN contents ON contents.id = publications.content_id
+       WHERE publications.status = 'en_validation' AND publications.scheduled_at >= ? AND publications.scheduled_at < ? AND ${scope.sql}`,
     )
-    .all(bounds.start, bounds.end, ...scope.params) as { id: string; client_id: string }[];
-  const decide = getDb().prepare("UPDATE publications SET status = 'valide', updated_at = ? WHERE id = ?");
+    .all(bounds.start, bounds.end, ...scope.params) as { id: string; client_id: string; media_id: string | null }[];
+  const decide = getDb().prepare("UPDATE publications SET status = 'valide', last_error = '', updated_at = ? WHERE id = ?");
+  const fail = getDb().prepare("UPDATE publications SET last_error = ?, updated_at = ? WHERE id = ?");
   const approval = getDb().prepare(
     `INSERT INTO approvals (id, publication_id, client_id, decision, comment, actor_id, created_at)
      VALUES (?, ?, ?, 'valide', ?, ?, ?)`,
   );
   const stamp = nowIso();
+  let accepted = 0;
   for (const row of rows) {
+    if (row.media_id) {
+      if (!cloudinaryConfigured()) {
+        fail.run("Cloudinary n'est pas configuré. La validation avec média est bloquée.", stamp, row.id);
+        continue;
+      }
+      try {
+        await ensurePublicationMediaHosted(row.id);
+      } catch (error) {
+        fail.run(error instanceof Error ? error.message : "Envoi Cloudinary refusé.", stamp, row.id);
+        continue;
+      }
+    }
     decide.run(stamp, row.id);
     approval.run(newId(), row.id, row.client_id, "Validation groupée des 7 prochains jours.", user.id, stamp);
+    accepted += 1;
   }
   writeAudit({
     actorId: user.id,
     action: "semaine.validee",
-    detail: `${rows.length} publication(s) validée(s). Aucun envoi.`,
+    detail: `${accepted} publication(s) validée(s). Aucun envoi.`,
   });
-  return rows.length;
+  return accepted;
 }
 
 export function scheduleNextWeek(user: SessionUser) {

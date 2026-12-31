@@ -58,8 +58,17 @@ export default async function ClientPage({
     .prepare("SELECT id, network, title, body, status, media_url, created_at FROM contents WHERE client_id = ? ORDER BY created_at DESC")
     .all(id) as { id: string; network: string; title: string; body: string; status: string; media_url: string; created_at: string }[];
   const media = db
-    .prepare("SELECT id, original_name, mime, size FROM media_files WHERE client_id = ? ORDER BY created_at DESC")
-    .all(id) as { id: string; original_name: string; mime: string; size: number }[];
+    .prepare(
+      "SELECT id, original_name, mime, size, cloudinary_url, cloudinary_deleted_at FROM media_files WHERE client_id = ? ORDER BY created_at DESC",
+    )
+    .all(id) as {
+    id: string;
+    original_name: string;
+    mime: string;
+    size: number;
+    cloudinary_url: string;
+    cloudinary_deleted_at: string | null;
+  }[];
   const publications = db
     .prepare(
       `SELECT publications.id, publications.network, publications.status, publications.scheduled_at, publications.last_error, publications.external_post_id, contents.title
@@ -257,12 +266,16 @@ export default async function ClientPage({
             </form>
           ) : null}
           {media.length === 0 ? (
-            <p className="text-sm text-[var(--muted)]">Aucun fichier. Les fichiers restent locaux et privés.</p>
+            <p className="text-sm text-[var(--muted)]">
+              Aucun fichier. Les fichiers restent locaux jusqu&apos;à la validation. Photo : 10 Mo max. Vidéo : 100 Mo max, limites du plan gratuit Cloudinary.
+            </p>
           ) : (
             <ul className="space-y-2 text-sm">
               {media.map((file) => (
                 <li key={file.id}>
                   <a href={`/api/media/${file.id}`}>{file.original_name}</a> · {file.mime} · {file.size} octets · {file.id}
+                  {file.cloudinary_url && !file.cloudinary_deleted_at ? " · URL Cloudinary enregistrée" : ""}
+                  {file.cloudinary_deleted_at ? " · retiré de Cloudinary" : ""}
                 </li>
               ))}
             </ul>
@@ -290,7 +303,13 @@ export default async function ClientPage({
                 </option>
               ))}
             </select>
-            <input className="rounded-xl border border-[var(--line)] px-3 py-2 md:col-span-2" name="mediaUrl" placeholder="URL HTTPS publique du média, exigée par Instagram" />
+            <select className="rounded-xl border border-[var(--line)] px-3 py-2" name="instagramFormat" defaultValue="photo">
+              <option value="photo">Instagram : photo</option>
+              <option value="reel">Instagram : Reel</option>
+              <option value="story">Instagram : story</option>
+            </select>
+            <input className="rounded-xl border border-[var(--line)] px-3 py-2" name="scheduledAt" type="datetime-local" />
+            <input className="rounded-xl border border-[var(--line)] px-3 py-2 md:col-span-2" name="mediaUrl" placeholder="URL HTTPS déjà publique, facultative si un fichier local est choisi" />
             <button className="btn btn-solid w-fit" type="submit">
               Enregistrer le brouillon
             </button>

@@ -3,9 +3,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const dataDir = path.join(process.cwd(), "data");
+// Le fichier historique reste `regie.sqlite` pour conserver les données déjà créées.
 const dbPath = path.join(dataDir, "regie.sqlite");
 
-type GlobalDb = typeof globalThis & { __regieDb?: DatabaseSync };
+type GlobalDb = typeof globalThis & { __pubnevoDb?: DatabaseSync };
 
 function openDb() {
   mkdirSync(dataDir, { recursive: true });
@@ -171,10 +172,16 @@ function migrate(db: DatabaseSync) {
   addColumn(db, "social_accounts", "pending_json TEXT NOT NULL DEFAULT ''");
   addColumn(db, "contents", "media_id TEXT");
   addColumn(db, "contents", "media_url TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "contents", "instagram_format TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "media_files", "cloudinary_public_id TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "media_files", "cloudinary_url TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "media_files", "cloudinary_resource_type TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "media_files", "cloudinary_deleted_at TEXT");
 
   const defaults: [string, string][] = [
     ["human_approval_required", "1"],
     ["automations_paused", "0"],
+    ["delete_cloudinary_after_publish", "1"],
   ];
   for (const [key, value] of defaults) {
     const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
@@ -184,10 +191,10 @@ function migrate(db: DatabaseSync) {
 
 export function getDb() {
   const globalDb = globalThis as GlobalDb;
-  if (!globalDb.__regieDb) {
-    globalDb.__regieDb = openDb();
+  if (!globalDb.__pubnevoDb) {
+    globalDb.__pubnevoDb = openDb();
   }
-  return globalDb.__regieDb;
+  return globalDb.__pubnevoDb;
 }
 
 export function nowIso() {
