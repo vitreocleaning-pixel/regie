@@ -127,7 +127,7 @@ function mediaStillNeeded(mediaId: string) {
     .prepare(
       `SELECT COUNT(*) AS count
        FROM publications JOIN contents ON contents.id = publications.content_id
-       WHERE contents.media_id = ? AND publications.status IN ('valide', 'programme')`,
+       WHERE contents.media_id = ? AND publications.status IN ('valide', 'programme', 'envoi')`,
     )
     .get(mediaId) as { count: number };
   return row.count > 0;

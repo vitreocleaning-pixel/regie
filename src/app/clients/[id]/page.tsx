@@ -398,18 +398,21 @@ export default async function ClientPage({
                     {publication.status === "valide" && user.role !== "client" ? (
                       <form action={schedulePublicationAction}>
                         <input type="hidden" name="publicationId" value={publication.id} />
-                        <button className="btn btn-key" type="submit">
+                        <SubmitButton tone="key" pendingLabel="Programmation…">
                           Programmer
-                        </button>
+                        </SubmitButton>
                       </form>
                     ) : null}
                     {publication.status === "programme" && user.role !== "client" ? (
                       <form action={processQueueAction}>
                         <input type="hidden" name="returnTo" value={`/clients/${client.id}`} />
-                        <button className="btn btn-solid" type="submit">
+                        <SubmitButton tone="solid" pendingLabel="Publication en cours…">
                           Publier maintenant
-                        </button>
+                        </SubmitButton>
                       </form>
+                    ) : null}
+                    {publication.status === "envoi" ? (
+                      <p className="mt-2 text-sm text-[var(--muted)]">Envoi en cours. Ne cliquez pas une seconde fois.</p>
                     ) : null}
                   </div>
                 </li>

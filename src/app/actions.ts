@@ -332,13 +332,26 @@ export async function schedulePublicationAction(form: FormData) {
   const required = getDb().prepare("SELECT value FROM settings WHERE key = ?").get("human_approval_required") as {
     value: string;
   };
+  if (publication.status === "programme" || publication.status === "envoi" || publication.status === "publie") {
+    redirect(
+      clientNoticePath(
+        publication.client_id,
+        publication.status === "publie"
+          ? "Cette publication est déjà publiée. Aucun second envoi n'a été tenté."
+          : "Cette publication est déjà programmée. Aucun second envoi n'a été tenté.",
+      ),
+    );
+  }
   if (required.value === "1" && publication.status !== "valide") {
     throw new Error("Validation humaine obligatoire avant programmation.");
   }
   const scheduledAt = publication.scheduled_at || nowIso();
-  getDb()
-    .prepare("UPDATE publications SET status = 'programme', scheduled_at = ?, updated_at = ? WHERE id = ?")
-    .run(scheduledAt, nowIso(), publicationId);
+  const scheduled = getDb()
+    .prepare("UPDATE publications SET status = 'programme', scheduled_at = ?, updated_at = ? WHERE id = ? AND status = 'valide'")
+    .run(scheduledAt, nowIso(), publicationId) as { changes: number };
+  if (scheduled.changes !== 1) {
+    redirect(clientNoticePath(publication.client_id, "Cette publication n'était plus à programmer. Aucun second envoi n'a été tenté."));
+  }
   writeAudit({
     actorId: user.id,
     clientId: publication.client_id,
