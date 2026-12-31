@@ -387,12 +387,12 @@ export default async function ClientPage({
                     {publication.status === "en_validation" && user.role !== "client" ? (
                       <form action={decidePublicationAction} className="flex flex-wrap gap-2">
                         <input type="hidden" name="publicationId" value={publication.id} />
-                        <button className="btn btn-key" name="decision" value="valide" type="submit">
+                        <SubmitButton tone="key" name="decision" value="valide" pendingLabel="Envoi Cloudinary…">
                           Valider
-                        </button>
-                        <button className="btn btn-outline" name="decision" value="refuse" type="submit">
+                        </SubmitButton>
+                        <SubmitButton name="decision" value="refuse" pendingLabel="Refus en cours…">
                           Refuser
-                        </button>
+                        </SubmitButton>
                       </form>
                     ) : null}
                     {publication.status === "valide" && user.role !== "client" ? (

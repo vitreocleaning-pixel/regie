@@ -276,18 +276,25 @@ export async function decidePublicationAction(form: FormData) {
     )
     .get(publicationId) as { id: string; client_id: string; status: string; media_id: string | null } | undefined;
   if (!publication || !canAccessClient(user, publication.client_id)) throw new Error("Accès refusé.");
-  if (publication.status !== "en_validation") throw new Error("Cette publication n'attend pas de validation.");
+  if (publication.status !== "en_validation") {
+    redirect(
+      clientNoticePath(
+        publication.client_id,
+        "Cette publication n'attend plus de validation. Si elle est déjà validée, cliquez Programmer sur cette fiche.",
+      ),
+    );
+  }
   if (decision !== "valide" && decision !== "refuse") throw new Error("Décision invalide.");
   if (decision === "valide" && publication.media_id) {
     if (!cloudinaryConfigured()) {
-      throw new Error("Cloudinary n'est pas configuré. Collez les identifiants dans .env.local avant de valider un média.");
+      redirect(clientNoticePath(publication.client_id, "Cloudinary n'est pas configuré. La publication reste en validation."));
     }
     try {
       await ensurePublicationMediaHosted(publicationId);
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Envoi Cloudinary refusé.";
       getDb().prepare("UPDATE publications SET last_error = ?, updated_at = ? WHERE id = ?").run(detail, nowIso(), publicationId);
-      throw new Error(detail);
+      redirect(clientNoticePath(publication.client_id, detail));
     }
   }
   getDb().prepare("UPDATE publications SET status = ?, last_error = '', updated_at = ? WHERE id = ?").run(decision, nowIso(), publicationId);
