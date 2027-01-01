@@ -332,7 +332,21 @@ async function cleanupCloudinary(content: ContentRow, actorId: string | null, cl
   }
 }
 
+let queueRunning = false;
+
 export async function processDuePublications(actorId: string | null) {
+  if (queueRunning) {
+    return { processed: 0, blocked: 0, failed: 0, published: 0, reason: "Un envoi est déjà en cours. Aucun second envoi n'a été tenté." };
+  }
+  queueRunning = true;
+  try {
+    return await processDuePublicationsLocked(actorId);
+  } finally {
+    queueRunning = false;
+  }
+}
+
+async function processDuePublicationsLocked(actorId: string | null) {
   const db = getDb();
   const paused = db.prepare("SELECT value FROM settings WHERE key = ?").get("automations_paused") as { value: string };
   if (paused.value === "1") {
@@ -366,6 +380,11 @@ export async function processDuePublications(actorId: string | null) {
       });
       continue;
     }
+
+    const claimed = db
+      .prepare("UPDATE publications SET status = 'envoi', updated_at = ? WHERE id = ? AND status = 'programme'")
+      .run(nowIso(), item.id) as { changes: number };
+    if (claimed.changes !== 1) continue;
 
     const content = db
       .prepare("SELECT title, body, hashtags, media_id, media_url, instagram_format FROM contents WHERE id = ?")

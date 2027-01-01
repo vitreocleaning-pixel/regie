@@ -31,10 +31,10 @@ Le jeton de Page n'est pas collé à la main. Il arrive après OAuth, puis il es
 
 ## Photo
 
-1. Enregistrer un brouillon Facebook avec la photo, un texte, et un créneau déjà passé ou l'heure actuelle.
-2. Soumettre, puis Valider. À cette étape, le fichier part sur Cloudinary. Aucun post Facebook n'est encore créé.
-3. Programmer. Si le créneau est déjà atteint, cliquer Traiter la file.
-4. Lire le journal. Le statut **Testé** exige un identifiant renvoyé par Meta, affiché sur la publication.
+1. Sur la fiche client, enregistrer un brouillon Facebook avec la photo, un texte, et un créneau déjà passé ou l'heure actuelle.
+2. Dans Publications et calendrier, Soumettre, puis Valider. À cette étape, le fichier part sur Cloudinary. Aucun post Facebook n'est encore créé.
+3. Programmer, puis Publier maintenant, toujours sur la même fiche. Le tableau de bord n'est plus nécessaire.
+4. Lire le statut sur la fiche. Le statut **Testé** exige un identifiant renvoyé par Meta, affiché sur la publication.
 
 ## Vidéo
 

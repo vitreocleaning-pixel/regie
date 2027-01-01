@@ -1,0 +1,4 @@
+Vidéo de test Facebook pour Vitreo Cleaning.
+Fichier : vitreo-film-30s-v2-pubnevo.mp4
+Durée : 30 secondes. Format : MP4 vertical 1080×1920, H.264 + AAC.
+Ce fichier sert uniquement au test local. Rien n'est publié sans validation dans Pubnevo.

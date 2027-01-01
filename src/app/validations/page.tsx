@@ -78,12 +78,12 @@ export default async function ValidationsPage({
                   <form action={decidePublicationAction} className="mt-3 flex flex-wrap gap-2">
                     <input type="hidden" name="publicationId" value={row.id} />
                     <input className="rounded-xl border border-[var(--line)] px-3 py-1 text-sm" name="comment" placeholder="Commentaire" />
-                    <button className="btn btn-key" name="decision" value="valide" type="submit">
+                    <SubmitButton tone="key" name="decision" value="valide" pendingLabel="Envoi Cloudinary…">
                       Valider
-                    </button>
-                    <button className="btn btn-outline" name="decision" value="refuse" type="submit">
+                    </SubmitButton>
+                    <SubmitButton name="decision" value="refuse" pendingLabel="Refus en cours…">
                       Refuser
-                    </button>
+                    </SubmitButton>
                   </form>
                 ) : null}
               </li>

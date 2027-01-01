@@ -2,8 +2,10 @@ import { notFound } from "next/navigation";
 import {
   chooseFacebookPageAction,
   createContentAction,
+  decidePublicationAction,
   prepareCampaignAction,
   disconnectNetworkAction,
+  processQueueAction,
   requestConnectionAction,
   runAgentAction,
   schedulePublicationAction,
@@ -71,9 +73,9 @@ export default async function ClientPage({
   }[];
   const publications = db
     .prepare(
-      `SELECT publications.id, publications.network, publications.status, publications.scheduled_at, publications.last_error, publications.external_post_id, contents.title
+      `SELECT publications.id, publications.network, publications.status, publications.scheduled_at, publications.last_error, publications.external_post_id, contents.title, contents.body, contents.media_id
        FROM publications JOIN contents ON contents.id = publications.content_id
-       WHERE publications.client_id = ? ORDER BY publications.scheduled_at`,
+       WHERE publications.client_id = ? ORDER BY publications.updated_at DESC`,
     )
     .all(id) as {
     id: string;
@@ -83,6 +85,8 @@ export default async function ClientPage({
     last_error: string;
     external_post_id: string;
     title: string;
+    body: string;
+    media_id: string | null;
   }[];
   const stats = db
     .prepare("SELECT body, source, created_at FROM stats_reports WHERE client_id = ? ORDER BY created_at DESC LIMIT 1")
@@ -344,20 +348,34 @@ export default async function ClientPage({
             </p>
           ) : (
             <>
-            <p className="mb-3 text-sm text-[var(--muted)]">{publications.length} publication(s). Les 8 prochaines sont affichées. Rien n&apos;est envoyé tant que le statut n&apos;est pas programmé et le réseau connecté.</p>
-            <ul className="space-y-3">
-              {publications.slice(0, 8).map((publication) => (
-                <li key={publication.id} className="border-b border-[var(--line)] pb-3 text-sm">
+            <p className="mb-3 text-sm text-[var(--muted)]">
+              {publications.length} publication(s), la plus récemment modifiée en premier. Tout le parcours se fait ici :
+              Soumettre, Valider, Programmer, puis Publier maintenant. Rien n&apos;est envoyé sans ces clics, et seulement si le réseau est connecté.
+            </p>
+            <ul className="space-y-4">
+              {publications.map((publication) => (
+                <li key={publication.id} className="border-b border-[var(--line)] pb-4 text-sm">
                   <p className="flex flex-wrap items-center gap-2 font-medium">
                     <span>{publication.title}</span>
                     <NetworkChip network={publication.network} />
+                    <span>{labelStatus(publication.status)}</span>
                   </p>
-                  <p className="text-[var(--muted)]">
-                    {labelStatus(publication.status)} · {publication.scheduled_at ?? "sans créneau"}
+                  <p className="mt-1 whitespace-pre-wrap text-[var(--muted)]">{publication.body}</p>
+                  {publication.media_id ? (
+                    // Aperçu local authentifié : le fichier n'est pas une image distante optimisable.
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={`/api/media/${publication.media_id}`}
+                      alt=""
+                      className="mt-2 max-h-48 rounded-xl border border-[var(--line)] object-contain"
+                    />
+                  ) : null}
+                  <p className="mt-2 text-[var(--muted)]">
+                    {publication.scheduled_at ?? "sans créneau"}
                     {publication.external_post_id ? ` · ${publication.external_post_id}` : ""}
                   </p>
                   {publication.last_error ? <p className="text-[var(--danger)]">{publication.last_error}</p> : null}
-                  <div className="mt-2 flex gap-2">
+                  <div className="mt-2 flex flex-wrap gap-2">
                     {publication.status === "brouillon" || publication.status === "refuse" || publication.status === "echec" ? (
                       <form action={submitPublicationAction}>
                         <input type="hidden" name="publicationId" value={publication.id} />
@@ -366,13 +384,35 @@ export default async function ClientPage({
                         </button>
                       </form>
                     ) : null}
+                    {publication.status === "en_validation" && user.role !== "client" ? (
+                      <form action={decidePublicationAction} className="flex flex-wrap gap-2">
+                        <input type="hidden" name="publicationId" value={publication.id} />
+                        <SubmitButton tone="key" name="decision" value="valide" pendingLabel="Envoi Cloudinary…">
+                          Valider
+                        </SubmitButton>
+                        <SubmitButton name="decision" value="refuse" pendingLabel="Refus en cours…">
+                          Refuser
+                        </SubmitButton>
+                      </form>
+                    ) : null}
                     {publication.status === "valide" && user.role !== "client" ? (
                       <form action={schedulePublicationAction}>
                         <input type="hidden" name="publicationId" value={publication.id} />
-                        <button className="btn btn-key" type="submit">
+                        <SubmitButton tone="key" pendingLabel="Programmation…">
                           Programmer
-                        </button>
+                        </SubmitButton>
                       </form>
+                    ) : null}
+                    {publication.status === "programme" && user.role !== "client" ? (
+                      <form action={processQueueAction}>
+                        <input type="hidden" name="returnTo" value={`/clients/${client.id}`} />
+                        <SubmitButton tone="solid" pendingLabel="Publication en cours…">
+                          Publier maintenant
+                        </SubmitButton>
+                      </form>
+                    ) : null}
+                    {publication.status === "envoi" ? (
+                      <p className="mt-2 text-sm text-[var(--muted)]">Envoi en cours. Ne cliquez pas une seconde fois.</p>
                     ) : null}
                   </div>
                 </li>
