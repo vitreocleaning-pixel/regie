@@ -165,8 +165,14 @@ export function runCalendarAgent(clientId: string, actorId: string) {
        AND contents.id NOT IN (SELECT content_id FROM publications)`,
     )
     .all(clientId) as { id: string; network: Network }[];
+  const undated = getDb()
+    .prepare(
+      `SELECT id FROM publications
+       WHERE client_id = ? AND status = 'brouillon' AND scheduled_at IS NULL`,
+    )
+    .all(clientId) as { id: string }[];
 
-  if (drafts.length === 0) {
+  if (drafts.length === 0 && undated.length === 0) {
     const detail = "Aucun contenu à placer. Enregistrez un brouillon, puis relancez le calendrier.";
     recordRun(clientId, "calendrier", "echec", detail);
     return { ok: false as const, error: detail };
@@ -194,6 +200,18 @@ export function runCalendarAgent(clientId: string, actorId: string) {
          VALUES (?, ?, ?, ?, ?, 'brouillon', '', '', ?, ?)`,
       )
       .run(newId(), clientId, draft.id, draft.network, cursor.toISOString(), stamp, stamp);
+    taken.add(cursor.toISOString().slice(0, 13));
+    cursor = new Date(cursor.getTime() + 24 * 60 * 60 * 1000);
+    placed += 1;
+  }
+
+  for (const publication of undated) {
+    while (taken.has(cursor.toISOString().slice(0, 13))) {
+      cursor = new Date(cursor.getTime() + 24 * 60 * 60 * 1000);
+    }
+    getDb()
+      .prepare("UPDATE publications SET scheduled_at = ?, updated_at = ? WHERE id = ?")
+      .run(cursor.toISOString(), nowIso(), publication.id);
     taken.add(cursor.toISOString().slice(0, 13));
     cursor = new Date(cursor.getTime() + 24 * 60 * 60 * 1000);
     placed += 1;

@@ -13,12 +13,12 @@ export const NETWORK_FACTS: Record<
 > = {
   facebook: {
     cost: "API gratuite, quota Meta",
-    gate: "Jeton de Page et permissions pages_manage_posts. Revue d'application obligatoire pour servir plusieurs clients.",
+    gate: "Connexion déjà testée une fois par Anthony, preuve ensuite supprimée. Le test Pubnevo photo puis vidéo avec URL Cloudinary reste à lancer. Revue d'application obligatoire pour servir plusieurs clients.",
     publishReady: false,
   },
   instagram: {
     cost: "API gratuite, quota Meta",
-    gate: "Compte professionnel, média sur URL publique, permission de publication. Revue d'application pour plusieurs clients. Limite officielle : 100 publications API par 24 h.",
+    gate: "Compte professionnel lié à la Page, URL HTTPS Cloudinary, instagram_basic et instagram_content_publish. Revue d'application pour plusieurs clients. Les docs Meta indiquent 50 ou 100 publications API par 24 h selon la page.",
     publishReady: false,
   },
   tiktok: {

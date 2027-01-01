@@ -10,7 +10,7 @@ export async function GET() {
   const ollama = await ollamaReady();
   return Response.json({
     ok: true,
-    service: "regie",
+    service: "pubnevo",
     clients: clients.count,
     comptesConnectes: connected.count,
     applicationsConfigurees: [...configuredNetworks()],

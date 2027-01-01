@@ -3,6 +3,7 @@ import { processQueueAction, toggleGlobalPauseAction } from "@/app/actions";
 import { Panel, Shell } from "@/components/shell";
 import { SubmitButton } from "@/components/submit-button";
 import { requireUser, visibleClientFilter } from "@/lib/auth";
+import { cloudinaryConfigured, readCloudinaryUsage } from "@/lib/cloudinary";
 import { configuredNetworks } from "@/lib/connectors";
 import { getDb } from "@/lib/db";
 import { ollamaReady } from "@/lib/ollama";
@@ -52,6 +53,8 @@ export default async function HomePage({
   const paused = db.prepare("SELECT value FROM settings WHERE key = 'automations_paused'").get() as { value: string };
   const apps = configuredNetworks();
   const ollama = await ollamaReady();
+  const cloudinaryReady = cloudinaryConfigured();
+  const cloudinaryUsage = user.role === "client" ? null : await readCloudinaryUsage();
   const recent = db
     .prepare(
       `SELECT clients.id, clients.name, clients.activity, clients.automation_suspended
@@ -106,6 +109,9 @@ export default async function HomePage({
             <li>
               Automatisations : {paused.value === "1" ? "suspendues." : "actives."}
             </li>
+            <li>
+              Cloudinary : {cloudinaryReady ? "identifiants présents dans l'environnement local." : "non configuré. Un média ne pourra pas être validé."}
+            </li>
           </ul>
           <p className="mt-3 text-sm">
             <Link href="/mise-en-service">Voir le parcours de mise en service</Link>
@@ -114,6 +120,31 @@ export default async function HomePage({
           </p>
         </Panel>
       </div>
+
+      {cloudinaryUsage ? (
+        <div className="mb-6">
+          <Panel title="Consommation Cloudinary">
+            {"error" in cloudinaryUsage ? (
+              <p className="text-sm text-[var(--muted)]">{cloudinaryUsage.error}</p>
+            ) : (
+              <>
+                <p className="text-sm">
+                  Plan {cloudinaryUsage.plan} · {cloudinaryUsage.creditsUsed.toFixed(2)} / {cloudinaryUsage.creditsLimit} crédits
+                  ({cloudinaryUsage.creditsPercent.toFixed(1)} %)
+                </p>
+                <p className="mt-2 text-sm text-[var(--muted)]">
+                  Dernière lecture API : {cloudinaryUsage.lastUpdated}. 1 crédit = 1 Go de stockage ou 1 Go de bande passante.
+                </p>
+                {cloudinaryUsage.alert ? (
+                  <p className="mt-3 text-sm text-[var(--danger)]">
+                    Alerte : la consommation atteint ou dépasse 80 % des crédits du plan.
+                  </p>
+                ) : null}
+              </>
+            )}
+          </Panel>
+        </div>
+      ) : null}
 
       <div className="mb-6 grid gap-4 md:grid-cols-3 lg:grid-cols-6">
         {[

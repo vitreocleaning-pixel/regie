@@ -7,6 +7,7 @@ export const STATUS_LABELS: Record<string, string> = {
   valide: "Validé",
   refuse: "Refusé",
   programme: "Programmé",
+  envoi: "Envoi en cours",
   echec: "Échec",
   publie: "Publié",
   actif: "Actif",

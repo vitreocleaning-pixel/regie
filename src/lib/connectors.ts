@@ -19,7 +19,7 @@ type TokenBundle = {
 };
 
 export function appBaseUrl() {
-  return (process.env.REGIE_BASE_URL || "http://127.0.0.1:3000").replace(/\/$/, "");
+  return (process.env.PUBNEVO_BASE_URL || process.env.REGIE_BASE_URL || "http://127.0.0.1:3000").replace(/\/$/, "");
 }
 
 export function redirectUri(network: Network) {
@@ -42,6 +42,25 @@ export function saveConnectorApp(network: Network, appId: string, secret: string
     .run(network, appId, encrypted.ciphertext, encrypted.iv, encrypted.tag, nowIso());
 }
 
+function envConnectorApp(network: Network): ConnectorApp | null {
+  if (network === "facebook" || network === "instagram") {
+    const appId = (process.env.META_APP_ID || "").trim();
+    const secret = (process.env.META_APP_SECRET || "").trim();
+    if (appId && secret) return { network, appId, secret };
+  }
+  if (network === "linkedin") {
+    const appId = (process.env.LINKEDIN_CLIENT_ID || "").trim();
+    const secret = (process.env.LINKEDIN_CLIENT_SECRET || "").trim();
+    if (appId && secret) return { network, appId, secret };
+  }
+  if (network === "tiktok") {
+    const appId = (process.env.TIKTOK_CLIENT_KEY || "").trim();
+    const secret = (process.env.TIKTOK_CLIENT_SECRET || "").trim();
+    if (appId && secret) return { network, appId, secret };
+  }
+  return null;
+}
+
 export function getConnectorApp(network: Network): ConnectorApp | null {
   const lookup = network === "instagram" ? "facebook" : network;
   const row = getDb()
@@ -57,17 +76,22 @@ export function getConnectorApp(network: Network): ConnectorApp | null {
         secret_tag: string;
       }
     | undefined;
-  if (!row) return null;
-  return {
-    network,
-    appId: row.app_id,
-    secret: decryptSecret(row.secret_ciphertext, row.secret_iv, row.secret_tag),
-  };
+  if (row) {
+    return {
+      network,
+      appId: row.app_id,
+      secret: decryptSecret(row.secret_ciphertext, row.secret_iv, row.secret_tag),
+    };
+  }
+  return envConnectorApp(network);
 }
 
 export function configuredNetworks() {
   const rows = getDb().prepare("SELECT network FROM connector_apps").all() as { network: Network }[];
   const set = new Set(rows.map((row) => row.network));
+  if (envConnectorApp("facebook")) set.add("facebook");
+  if (envConnectorApp("linkedin")) set.add("linkedin");
+  if (envConnectorApp("tiktok")) set.add("tiktok");
   if (set.has("facebook")) set.add("instagram");
   return set;
 }
@@ -302,6 +326,7 @@ export function authorizationUrl(network: Network, state: string) {
       "pages_read_engagement",
       "pages_manage_posts",
       "pages_manage_metadata",
+      "publish_video",
       "instagram_basic",
       "instagram_content_publish",
       "business_management",

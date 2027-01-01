@@ -15,6 +15,7 @@ export type PublicationStatus =
   | "valide"
   | "refuse"
   | "programme"
+  | "envoi"
   | "echec"
   | "publie";
 

@@ -4,7 +4,8 @@ import { hashPassword, verifyPassword } from "./crypto";
 import { getDb, newId, nowIso } from "./db";
 import type { SessionUser, UserRole } from "./types";
 
-const COOKIE = "regie_session";
+const COOKIE = "pubnevo_session";
+const LEGACY_COOKIE = "regie_session";
 const SESSION_DAYS = 7;
 
 export function userCount() {
@@ -60,16 +61,17 @@ export async function createSession(userId: string) {
 
 export async function destroySession() {
   const store = await cookies();
-  const token = store.get(COOKIE)?.value;
+  const token = store.get(COOKIE)?.value || store.get(LEGACY_COOKIE)?.value;
   if (token) {
     getDb().prepare("DELETE FROM sessions WHERE id = ?").run(token);
   }
   store.delete(COOKIE);
+  store.delete(LEGACY_COOKIE);
 }
 
 export async function getSessionUser(): Promise<SessionUser | null> {
   const store = await cookies();
-  const token = store.get(COOKIE)?.value;
+  const token = store.get(COOKIE)?.value || store.get(LEGACY_COOKIE)?.value;
   if (!token) return null;
   const row = getDb()
     .prepare(

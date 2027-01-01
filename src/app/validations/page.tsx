@@ -15,7 +15,7 @@ export default async function ValidationsPage({
   const scope = visibleClientFilter(user);
   const rows = getDb()
     .prepare(
-      `SELECT publications.id, publications.network, publications.scheduled_at, contents.title, contents.body, clients.name
+      `SELECT publications.id, publications.network, publications.scheduled_at, publications.last_error, contents.title, contents.body, contents.media_id, clients.name
        FROM publications
        JOIN contents ON contents.id = publications.content_id
        JOIN clients ON clients.id = publications.client_id
@@ -26,8 +26,10 @@ export default async function ValidationsPage({
     id: string;
     network: string;
     scheduled_at: string | null;
+    last_error: string;
     title: string;
     body: string;
+    media_id: string | null;
     name: string;
   }[];
 
@@ -68,16 +70,20 @@ export default async function ValidationsPage({
                 </p>
                 <p className="mt-1 text-sm">{row.title}</p>
                 <p className="mt-2 whitespace-pre-wrap text-sm text-[var(--muted)]">{row.body}</p>
+                <p className="mt-2 text-sm text-[var(--muted)]">
+                  {row.media_id ? "Un média local sera envoyé sur Cloudinary à la validation, sans transformation." : "Aucun fichier local."}
+                </p>
+                {row.last_error ? <p className="mt-2 text-sm text-[var(--danger)]">{row.last_error}</p> : null}
                 {user.role !== "client" ? (
                   <form action={decidePublicationAction} className="mt-3 flex flex-wrap gap-2">
                     <input type="hidden" name="publicationId" value={row.id} />
                     <input className="rounded-xl border border-[var(--line)] px-3 py-1 text-sm" name="comment" placeholder="Commentaire" />
-                    <button className="btn btn-key" name="decision" value="valide" type="submit">
+                    <SubmitButton tone="key" name="decision" value="valide" pendingLabel="Envoi Cloudinary…">
                       Valider
-                    </button>
-                    <button className="btn btn-outline" name="decision" value="refuse" type="submit">
+                    </SubmitButton>
+                    <SubmitButton name="decision" value="refuse" pendingLabel="Refus en cours…">
                       Refuser
-                    </button>
+                    </SubmitButton>
                   </form>
                 ) : null}
               </li>

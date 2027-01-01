@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Panel, Shell } from "@/components/shell";
 import { requireUser } from "@/lib/auth";
+import { cloudinaryConfigured } from "@/lib/cloudinary";
 import { configuredNetworks, httpsReadiness, redirectUri } from "@/lib/connectors";
 import { getDb } from "@/lib/db";
 import { ollamaReady } from "@/lib/ollama";
@@ -14,6 +15,7 @@ export default async function SetupGuidePage() {
     .get() as { count: number };
   const ollama = await ollamaReady();
   const https = httpsReadiness();
+  const cloudinaryReady = cloudinaryConfigured();
 
   const steps = [
     {
@@ -35,6 +37,13 @@ export default async function SetupGuidePage() {
       detail: ollama
         ? "Ollama répond. Les agents de stratégie et de création peuvent rédiger en local."
         : "Ollama ne répond pas. Relancez Ollama, puis rechargez cette page.",
+    },
+    {
+      title: "Configurer Cloudinary",
+      done: cloudinaryReady,
+      detail: cloudinaryReady
+        ? "Les identifiants Cloudinary sont présents. L'original sera envoyé à la validation, sans transformation."
+        : "Créez un compte gratuit sur cloudinary.com, puis collez cloud name, API key et API secret dans .env.local. Voir docs/cloudinary.md.",
     },
     {
       title: "Enregistrer une application Meta",
@@ -94,8 +103,8 @@ export default async function SetupGuidePage() {
             Pubnevo répond ici : {https.base}. {https.secure ? "Cette adresse est en HTTPS." : "Cette adresse est en HTTP, sur cette machine seulement."}
           </p>
           <ul className="mt-3 space-y-2 text-sm text-[var(--muted)]">
-            <li>Facebook peut recevoir un texte, puis une photo locale, après connexion Meta. L&apos;URI de retour est {https.facebookRedirect}.</li>
-            <li>Instagram ne télécharge pas un fichier de cet ordinateur. Meta doit ouvrir une adresse HTTPS publique qui contient l&apos;image. Sans cette adresse, aucun envoi Instagram n&apos;est tenté.</li>
+            <li>Facebook peut recevoir un texte, une photo ou une vidéo via l&apos;URL HTTPS Cloudinary, après connexion Meta. L&apos;URI de retour est {https.facebookRedirect}.</li>
+            <li>Instagram ne télécharge pas un fichier de cet ordinateur. Meta doit ouvrir l&apos;URL HTTPS Cloudinary de l&apos;original. Sans cette adresse, aucun envoi Instagram n&apos;est tenté.</li>
             <li>TikTok refuse aussi un retour en HTTP. L&apos;URI exigée serait {https.tiktokRedirect}. Elle n&apos;est utilisable que lorsqu&apos;elle commence par https://.</li>
             <li>Une adresse publique stable demande un nom de domaine que vous possédez déjà. Pubnevo n&apos;en invente pas et n&apos;ouvre pas de service payant.</li>
           </ul>

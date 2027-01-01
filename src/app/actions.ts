@@ -22,6 +22,7 @@ import {
   saveConnectorApp,
 } from "@/lib/connectors";
 import { getDb, newId, nowIso } from "@/lib/db";
+import { cloudinaryConfigured, ensurePublicationMediaHosted, setDeleteCloudinaryAfterPublish } from "@/lib/cloudinary";
 import { saveMedia } from "@/lib/media";
 import { processDuePublications } from "@/lib/publish";
 import { scheduleNextWeek, submitNextWeek, validateNextWeek } from "@/lib/week";
@@ -41,6 +42,16 @@ function refreshClient(clientId: string) {
   revalidatePath("/journal");
   revalidatePath("/connecteurs");
   revalidatePath("/mise-en-service");
+}
+
+function clientNoticePath(clientId: string, notice: string) {
+  return `/clients/${clientId}?avis=${encodeURIComponent(notice)}`;
+}
+
+function safeReturnPath(value: string) {
+  if (value === "/") return "/";
+  if (/^\/clients\/[0-9a-f-]{36}$/i.test(value)) return value;
+  return null;
 }
 
 export async function setupAction(form: FormData) {
@@ -192,13 +203,32 @@ export async function createContentAction(form: FormData) {
   const title = text(form, "title");
   const body = text(form, "body");
   if (!title || !body) throw new Error("Titre et texte obligatoires.");
-  getDb()
-    .prepare(
-      "INSERT INTO contents (id, client_id, network, title, body, hashtags, status, media_id, media_url, created_at) VALUES (?, ?, ?, ?, ?, ?, 'brouillon', ?, ?, ?)",
-    )
-    .run(newId(), clientId, network, title, body, text(form, "hashtags"), text(form, "mediaId") || null, text(form, "mediaUrl"), nowIso());
+  const mediaId = text(form, "mediaId") || null;
+  if (mediaId) {
+    const media = getDb().prepare("SELECT id, client_id FROM media_files WHERE id = ?").get(mediaId) as
+      | { id: string; client_id: string }
+      | undefined;
+    if (!media || media.client_id !== clientId) throw new Error("Le fichier choisi n'appartient pas à ce client.");
+  }
+  const instagramFormat = text(form, "instagramFormat");
+  const format = network === "instagram" && ["photo", "reel", "story"].includes(instagramFormat) ? instagramFormat : "";
+  const contentId = newId();
+  const stamp = nowIso();
+  const scheduledRaw = text(form, "scheduledAt");
+  if (scheduledRaw && Number.isNaN(Date.parse(scheduledRaw))) throw new Error("Créneau invalide.");
+  const scheduledAt = scheduledRaw ? new Date(scheduledRaw).toISOString() : null;
+  const db = getDb();
+  db.prepare(
+    "INSERT INTO contents (id, client_id, network, title, body, hashtags, status, media_id, media_url, instagram_format, created_at) VALUES (?, ?, ?, ?, ?, ?, 'brouillon', ?, ?, ?, ?)",
+  ).run(contentId, clientId, network, title, body, text(form, "hashtags"), mediaId, text(form, "mediaUrl"), format, stamp);
+  db.prepare(
+    `INSERT INTO publications
+     (id, client_id, content_id, network, scheduled_at, status, last_error, external_post_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'brouillon', '', '', ?, ?)`,
+  ).run(newId(), clientId, contentId, network, scheduledAt, stamp, stamp);
   writeAudit({ actorId: user.id, clientId, action: "contenu.cree", detail: title });
   refreshClient(clientId);
+  redirect(clientNoticePath(clientId, "Brouillon enregistré. Soumettez-le dans Publications et calendrier."));
 }
 
 export async function uploadMediaAction(form: FormData) {
@@ -230,6 +260,7 @@ export async function submitPublicationAction(form: FormData) {
     detail: `Publication ${publicationId} envoyée en validation.`,
   });
   refreshClient(publication.client_id);
+  redirect(clientNoticePath(publication.client_id, "Publication envoyée en validation. Validez-la ici, sans changer de menu."));
 }
 
 export async function decidePublicationAction(form: FormData) {
@@ -238,12 +269,35 @@ export async function decidePublicationAction(form: FormData) {
   const publicationId = text(form, "publicationId");
   const decision = text(form, "decision");
   const publication = getDb()
-    .prepare("SELECT id, client_id, status FROM publications WHERE id = ?")
-    .get(publicationId) as { id: string; client_id: string; status: string } | undefined;
+    .prepare(
+      `SELECT publications.id, publications.client_id, publications.status, contents.media_id
+       FROM publications JOIN contents ON contents.id = publications.content_id
+       WHERE publications.id = ?`,
+    )
+    .get(publicationId) as { id: string; client_id: string; status: string; media_id: string | null } | undefined;
   if (!publication || !canAccessClient(user, publication.client_id)) throw new Error("Accès refusé.");
-  if (publication.status !== "en_validation") throw new Error("Cette publication n'attend pas de validation.");
+  if (publication.status !== "en_validation") {
+    redirect(
+      clientNoticePath(
+        publication.client_id,
+        "Cette publication n'attend plus de validation. Si elle est déjà validée, cliquez Programmer sur cette fiche.",
+      ),
+    );
+  }
   if (decision !== "valide" && decision !== "refuse") throw new Error("Décision invalide.");
-  getDb().prepare("UPDATE publications SET status = ?, updated_at = ? WHERE id = ?").run(decision, nowIso(), publicationId);
+  if (decision === "valide" && publication.media_id) {
+    if (!cloudinaryConfigured()) {
+      redirect(clientNoticePath(publication.client_id, "Cloudinary n'est pas configuré. La publication reste en validation."));
+    }
+    try {
+      await ensurePublicationMediaHosted(publicationId);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Envoi Cloudinary refusé.";
+      getDb().prepare("UPDATE publications SET last_error = ?, updated_at = ? WHERE id = ?").run(detail, nowIso(), publicationId);
+      redirect(clientNoticePath(publication.client_id, detail));
+    }
+  }
+  getDb().prepare("UPDATE publications SET status = ?, last_error = '', updated_at = ? WHERE id = ?").run(decision, nowIso(), publicationId);
   getDb()
     .prepare(
       "INSERT INTO approvals (id, publication_id, client_id, decision, comment, actor_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -256,6 +310,14 @@ export async function decidePublicationAction(form: FormData) {
     detail: `Publication ${publicationId}.`,
   });
   refreshClient(publication.client_id);
+  redirect(
+    clientNoticePath(
+      publication.client_id,
+      decision === "valide"
+        ? "Publication validée. Le média est sur Cloudinary si un fichier était joint. Programmez-la ici. Rien n'est encore parti sur le réseau."
+        : "Publication refusée. Vous pouvez la corriger puis la soumettre à nouveau.",
+    ),
+  );
 }
 
 export async function schedulePublicationAction(form: FormData) {
@@ -270,11 +332,26 @@ export async function schedulePublicationAction(form: FormData) {
   const required = getDb().prepare("SELECT value FROM settings WHERE key = ?").get("human_approval_required") as {
     value: string;
   };
+  if (publication.status === "programme" || publication.status === "envoi" || publication.status === "publie") {
+    redirect(
+      clientNoticePath(
+        publication.client_id,
+        publication.status === "publie"
+          ? "Cette publication est déjà publiée. Aucun second envoi n'a été tenté."
+          : "Cette publication est déjà programmée. Aucun second envoi n'a été tenté.",
+      ),
+    );
+  }
   if (required.value === "1" && publication.status !== "valide") {
     throw new Error("Validation humaine obligatoire avant programmation.");
   }
-  if (!publication.scheduled_at) throw new Error("Aucun créneau n'est défini.");
-  getDb().prepare("UPDATE publications SET status = 'programme', updated_at = ? WHERE id = ?").run(nowIso(), publicationId);
+  const scheduledAt = publication.scheduled_at || nowIso();
+  const scheduled = getDb()
+    .prepare("UPDATE publications SET status = 'programme', scheduled_at = ?, updated_at = ? WHERE id = ? AND status = 'valide'")
+    .run(scheduledAt, nowIso(), publicationId) as { changes: number };
+  if (scheduled.changes !== 1) {
+    redirect(clientNoticePath(publication.client_id, "Cette publication n'était plus à programmer. Aucun second envoi n'a été tenté."));
+  }
   writeAudit({
     actorId: user.id,
     clientId: publication.client_id,
@@ -282,6 +359,12 @@ export async function schedulePublicationAction(form: FormData) {
     detail: `Publication ${publicationId} programmée. Aucun envoi immédiat.`,
   });
   refreshClient(publication.client_id);
+  redirect(
+    clientNoticePath(
+      publication.client_id,
+      "Publication programmée. Si le créneau est atteint, cliquez Publier maintenant sur cette même fiche.",
+    ),
+  );
 }
 
 export async function prepareCampaignAction(form: FormData) {
@@ -312,7 +395,7 @@ export async function submitWeekAction() {
 export async function validateWeekAction() {
   const user = await requireUser();
   if (!isTeam(user)) throw new Error("La validation est réservée à l'équipe.");
-  const count = validateNextWeek(user);
+  const count = await validateNextWeek(user);
   revalidatePath("/validations");
   revalidatePath("/calendrier");
   revalidatePath("/clients");
@@ -377,18 +460,40 @@ export async function runAgentAction(form: FormData) {
   redirect(`/clients/${clientId}?avis=${encodeURIComponent(notice)}`);
 }
 
-export async function processQueueAction() {
+export async function processQueueAction(formData: FormData) {
   const user = await requireUser();
   if (!isTeam(user)) throw new Error("Action réservée à l'équipe.");
   const result = await processDuePublications(user.id);
   revalidatePath("/");
   revalidatePath("/calendrier");
   revalidatePath("/journal");
+  revalidatePath("/clients");
   const notice =
     "reason" in result && result.reason
       ? result.reason
       : `File traitée. ${result.published} publiée(s), ${result.blocked} bloquée(s), ${result.failed} échec(s). Aucun chiffre n'a été inventé.`;
+  const returnTo = safeReturnPath(text(formData, "returnTo"));
+  if (returnTo && returnTo !== "/") {
+    revalidatePath(returnTo);
+    redirect(`${returnTo}?avis=${encodeURIComponent(notice)}`);
+  }
   redirect(`/?avis=${encodeURIComponent(notice)}`);
+}
+
+export async function saveCloudinaryOptionAction(form: FormData) {
+  const user = await requireUser();
+  if (user.role !== "owner") throw new Error("Action réservée au propriétaire.");
+  const enabled = text(form, "deleteAfterPublish") === "1";
+  setDeleteCloudinaryAfterPublish(enabled);
+  writeAudit({
+    actorId: user.id,
+    action: "cloudinary.option",
+    detail: enabled
+      ? "Suppression Cloudinary après publication confirmée : activée."
+      : "Suppression Cloudinary après publication confirmée : désactivée.",
+  });
+  revalidatePath("/connecteurs");
+  revalidatePath("/");
 }
 
 export async function saveConnectorAction(form: FormData) {
